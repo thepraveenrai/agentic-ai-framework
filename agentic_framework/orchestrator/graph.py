@@ -15,6 +15,7 @@ from agentic_framework.agents.tech_review_agent import tech_review_agent
 from agentic_framework.agents.feature_dev_agent import feature_dev_agent
 from agentic_framework.agents.regression_test_agent import regression_test_agent
 from agentic_framework.orchestrator.planner import task_planner, PlanStep
+from agentic_framework.guardrails.prompt_compiler import prompt_compiler
 from agentic_framework.rag.retriever import retriever
 from agentic_framework.observability.tracer import tracer
 from agentic_framework.observability.logger import logger, console, AgentLogger
@@ -54,17 +55,57 @@ class MultiAgentOrchestrator:
 
         target_path = settings.get_target_path()
         trace_id = tracer.start_trace(task_description=task, target_project=str(target_path))
-        retriever.initialize_index()
+        retriever.initialize_index(force_rebuild=False)
+
+        # 1. Pre-Flight Prompt Compiler (Blocks bad/unsafe prompts & pre-scopes context at 0 LLM tokens)
+        compiled = prompt_compiler.compile(task, target_dir=target_path)
+        tracer.set_prompt_quality_score(compiled.quality_score)
+
+        if not compiled.passed:
+            block_msg = (
+                f"{compiled.blocked_reason}\n"
+                f"Suggested Remediation: {compiled.remediation_hint or 'Rephrase with safe engineering intent.'}"
+            )
+            tracer.end_trace(status="blocked", final_output=block_msg)
+            console.print(
+                Panel(
+                    f"[bold red]🛡️ Prompt Rejected Before LLM Call (0 Tokens Spent)[/bold red]\n\n"
+                    f"[white]{compiled.blocked_reason}[/white]\n\n"
+                    f"[bold cyan]How to fix your prompt:[/bold cyan] {compiled.remediation_hint}",
+                    border_style="red",
+                    title="Pre-Flight Prompt Policy Gate",
+                )
+            )
+            return {
+                "trace_id": trace_id,
+                "status": "blocked",
+                "summary": block_msg,
+                "agent_outputs": {},
+                "metrics": {"tokens_used": 0, "tokens_saved": 0, "prompt_quality_score": compiled.quality_score},
+            }
+
+        if compiled.tokens_saved_estimate > 0:
+            tracer.record_efficiency_saving(
+                "prompt_compiler_prescope",
+                compiled.tokens_saved_estimate,
+                f"Pre-scoped {len(compiled.candidate_files)} candidate file(s)",
+            )
 
         console.print(
             Panel(
                 f"[bold cyan]AGENTIC AI FRAMEWORK[/bold cyan]\n"
                 f"[dim]Target:[/dim] [white]{target_path}[/white]  |  [dim]Trace:[/dim] [cyan]{trace_id}[/cyan]\n"
+                f"[dim]Prompt Score:[/dim] [green]{compiled.quality_score}/100[/green]  |  "
+                f"[dim]Pre-Scoped Files:[/dim] [cyan]{len(compiled.candidate_files)}[/cyan]\n"
                 f"[dim]Task:[/dim] [bold white]{task}[/bold white]",
                 border_style="magenta",
                 expand=False,
             )
         )
+
+        if compiled.warnings:
+            for warn in compiled.warnings:
+                logger.warning(f"[Prompt Compiler] {warn}")
 
         # 3. Formulate Plan (Auto-chaining RegressionTestAgent after BugFixAgent or FeatureDevAgent)
         if specific_agent and specific_agent in self.agents:
@@ -128,7 +169,13 @@ class MultiAgentOrchestrator:
             status="in_progress",
         )
 
-        accumulated_context = f"Main Goal: {task}\nTarget Directory: {target_path}\n"
+        accumulated_context = (
+            f"Main Goal: {task}\n"
+            f"Target Directory: {target_path}\n\n"
+            f"{compiled.compiled_prompt}\n"
+        )
+        if compiled.preloaded_context:
+            accumulated_context += f"\n{compiled.preloaded_context}\n"
 
         for s in steps:
             state.current_step_idx = s.step_id
@@ -145,6 +192,7 @@ class MultiAgentOrchestrator:
 
                 should_run, reason, target_test = self._evaluate_regression_gate(prev_out, target_path)
                 if not should_run:
+                    tracer.record_efficiency_saving("regression_gate_skip", 1800, reason)
                     console.print(f"\n[bold green]⚡ [Regression Gate][/bold green] [dim]{reason}[/dim]")
                     state.agent_outputs[f"step_{s.step_id}_{s.agent_name}"] = {
                         "agent": s.agent_name,
@@ -156,6 +204,11 @@ class MultiAgentOrchestrator:
                 else:
                     # Restrict scope to ONLY the updated file and its matching test
                     if target_test:
+                        tracer.record_efficiency_saving(
+                            "regression_gate_targeted",
+                            900,
+                            f"Targeted exclusively to {target_test}",
+                        )
                         s.task = (
                             f"Run targeted regression verification ONLY on the updated file. "
                             f"Focus exclusively on test target: '{target_test}'. "
@@ -195,7 +248,22 @@ class MultiAgentOrchestrator:
             title_text = "✨ Multi-Agent Workflow Completed Successfully!"
             panel_border = "green"
 
-        final_summary = self._synthesize_final_report(state, overall_status=overall_status)
+        active = tracer.active_trace
+        metrics = {
+            "tokens_used": active.total_tokens if active else 0,
+            "tokens_saved_cache": active.tokens_saved_by_cache if active else 0,
+            "tokens_saved_gates": active.tokens_saved_by_gates if active else 0,
+            "total_tokens_saved": (
+                (active.tokens_saved_by_cache + active.tokens_saved_by_gates) if active else 0
+            ),
+            "estimated_cost_usd": active.total_cost_usd if active else 0.0,
+            "estimated_cost_saved_usd": active.estimated_cost_saved_usd if active else 0.0,
+            "prompt_quality_score": compiled.quality_score,
+        }
+
+        final_summary = self._synthesize_final_report(
+            state, overall_status=overall_status, metrics=metrics
+        )
         tracer.end_trace(status=overall_status, final_output=final_summary)
 
         # Display Final Summary
@@ -212,6 +280,7 @@ class MultiAgentOrchestrator:
             "status": overall_status,
             "summary": final_summary,
             "agent_outputs": state.agent_outputs,
+            "metrics": metrics,
         }
 
     def _evaluate_regression_gate(
@@ -279,7 +348,12 @@ class MultiAgentOrchestrator:
                         return str(p)
         return None
 
-    def _synthesize_final_report(self, state: OrchestratorState, overall_status: str = "success") -> str:
+    def _synthesize_final_report(
+        self,
+        state: OrchestratorState,
+        overall_status: str = "success",
+        metrics: Optional[Dict[str, Any]] = None,
+    ) -> str:
         """Combine all agent findings into a polished summary."""
         status_label = {
             "success": "✅ COMPLETED SUCCESSFULLY",
@@ -318,6 +392,17 @@ class MultiAgentOrchestrator:
                 files_str = ", ".join(Path(f).name for f in mod_files)
                 lines.append(f"  [dim]Files Modified: {files_str} ({lines_changed} lines changed)[/dim]")
             lines.append("")
+
+        if metrics:
+            lines.append("### Efficiency & Token Telemetry:")
+            lines.append(
+                f"- **Tokens Used:** `{metrics.get('tokens_used', 0)}`  |  "
+                f"**Tokens Saved (Cache + Gates + Prompt Compiler):** `{metrics.get('total_tokens_saved', 0)}`"
+            )
+            lines.append(
+                f"- **Prompt Quality Score:** `{metrics.get('prompt_quality_score', 100)}/100`  |  "
+                f"**Est. Cost Saved:** `${metrics.get('estimated_cost_saved_usd', 0.0):.6f}`"
+            )
 
         return "\n".join(lines).strip()
 

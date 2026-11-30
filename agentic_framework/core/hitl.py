@@ -47,7 +47,12 @@ class HITLManager:
     def __init__(self):
         self.mode = settings.HITL_MODE  # "always", "on_modify", "never"
         self.enabled: bool = settings.HITL_ENABLED
+        self.stdio_mode: bool = False
         self._custom_callback: Optional[Callable[..., HITLDecision]] = None
+
+    def set_stdio_mode(self, enabled: bool) -> None:
+        """Enable/disable non-interactive MCP stdio mode (delegates approval to MCP host)."""
+        self.stdio_mode = enabled
 
     def set_callback(self, callback: Optional[Callable[..., HITLDecision]]) -> None:
         """Register programmatic approval callback for custom integrations."""
@@ -79,6 +84,12 @@ class HITLManager:
                 except Exception as e:
                     logger.error(f"Error in custom HITL callback: {e}")
                     return HITLDecision(approved=False, user_feedback=f"Callback execution error: {e}")
+
+        # In MCP stdio server mode, stdin/stdout are reserved for JSON-RPC;
+        # the MCP host client (VS Code / Claude / Cursor) handles user confirmation.
+        if self.stdio_mode:
+            logger.info(f"[MCP stdio] Delegating HITL approval for '{action_name}' to MCP host.")
+            return HITLDecision.APPROVE
 
         # Default: Terminal Interactive HITL Prompt
         logger.hitl_prompt(action_name, details)

@@ -10,6 +10,11 @@ from agentic_framework.guardrails.output_guardrails import (
     OutputGuardrailEngine,
     OutputGuardrailResult,
 )
+from agentic_framework.guardrails.prompt_compiler import (
+    prompt_compiler,
+    PromptCompiler,
+    CompiledPromptResult,
+)
 
 __all__ = [
     "input_guardrails",
@@ -18,4 +23,7 @@ __all__ = [
     "output_guardrails",
     "OutputGuardrailEngine",
     "OutputGuardrailResult",
+    "prompt_compiler",
+    "PromptCompiler",
+    "CompiledPromptResult",
 ]

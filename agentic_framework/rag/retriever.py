@@ -1,60 +1,113 @@
 """Hybrid Code Retriever for Codebase RAG.
 
-Combines exact lexical/symbol matching with dense vector semantics
-to provide relevant code context to the AI agents.
+Combines full-corpus exact lexical/symbol matching with deterministic dense
+vector semantics and incremental file-signature caching.
 """
 
+import re
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from agentic_framework.config import settings
+from agentic_framework.rag.embeddings import embedding_engine, cosine_similarity
 from agentic_framework.rag.indexer import CodebaseIndexer, CodeChunk
 from agentic_framework.rag.vector_store import vector_store
-from agentic_framework.observability.logger import logger
 
 
 class CodeRetriever:
     """Retrieves relevant code snippets and symbols from target project."""
 
     def __init__(self, target_dir: Optional[Path] = None):
-        self.target_dir = (target_dir or settings.get_target_path()).resolve()
+        self._explicit_target_dir = target_dir.resolve() if target_dir is not None else None
+        self.target_dir = self._explicit_target_dir or settings.get_target_path().resolve()
         self.indexer = CodebaseIndexer(self.target_dir)
 
-    def initialize_index(self, force_rebuild: bool = True) -> int:
-        """Index codebase to keep RAG fresh with current target project files."""
-        if not hasattr(self, "target_dir") or not self.target_dir:
-            self.target_dir = settings.get_target_path().resolve()
+    def _current_target_dir(self) -> Path:
+        if self._explicit_target_dir is not None:
+            return self._explicit_target_dir
+        return settings.get_target_path().resolve()
+
+    @staticmethod
+    def _compute_file_signatures(files: List[Path], root: Path) -> Dict[str, str]:
+        sigs: Dict[str, str] = {}
+        for f in files:
+            try:
+                st = f.stat()
+                rel = str(f.relative_to(root)).replace("\\", "/")
+                sigs[rel] = f"{st.st_mtime_ns}:{st.st_size}"
+            except Exception:
+                continue
+        return sigs
+
+    def initialize_index(self, force_rebuild: bool = False) -> int:
+        """Load cached RAG index if unchanged, or rebuild incrementally."""
+        self.target_dir = self._current_target_dir()
         self.indexer = CodebaseIndexer(self.target_dir)
+        files = self.indexer.discover_files()
+        current_sigs = self._compute_file_signatures(files, self.target_dir)
+
+        if not force_rebuild:
+            loaded_ok = (
+                bool(vector_store.chunks)
+                and vector_store.target_dir == str(self.target_dir)
+            ) or vector_store.load(expected_target_dir=self.target_dir)
+
+            if loaded_ok and vector_store.file_signatures == current_sigs:
+                return len(vector_store.chunks)
+
         chunks = self.indexer.index_codebase()
         vector_store.clear()
         vector_store.add_chunks(chunks)
-        vector_store.save()
+        vector_store.save(target_dir=self.target_dir, file_signatures=current_sigs)
         return len(chunks)
 
-    def search(self, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        """Hybrid search combining symbol matching and vector similarity."""
+    @staticmethod
+    def _extract_query_terms(query: str) -> List[str]:
+        expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", query)
+        raw_tokens = [t for t in re.split(r"[\s,;:()\[\]{}]+", query.lower()) if len(t) > 1]
+        split_tokens = [t for t in re.split(r"[\W_]+", expanded.lower()) if len(t) > 1]
+        return list(dict.fromkeys(raw_tokens + split_tokens))
+
+    def search(self, query: str, top_k: int = 5, file_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Full-corpus hybrid search combining symbol/lexical matching and vector similarity."""
+        if not vector_store.chunks or vector_store.target_dir != str(self._current_target_dir()):
+            self.initialize_index(force_rebuild=False)
+
         if not vector_store.chunks:
-            self.initialize_index()
+            return []
 
         results: List[Dict[str, Any]] = []
         q_lower = query.lower()
-        q_tokens = set(q_lower.split())
+        q_terms = self._extract_query_terms(query)
+        q_vec = embedding_engine.embed_text(query)
 
-        # Vector search
-        vector_matches = vector_store.similarity_search(query, top_k=top_k * 2)
+        # Score EVERY chunk across both dense vector space and lexical/symbol matches
+        for chunk, vec in zip(vector_store.chunks, vector_store.vectors):
+            if file_filter and file_filter not in chunk.file_path:
+                continue
 
-        # Lexical scoring
-        for chunk, v_score in vector_matches:
+            v_score = max(0.0, cosine_similarity(q_vec, vec))
             lexical_score = 0.0
             content_lower = chunk.content.lower()
+            path_lower = chunk.file_path.lower()
 
-            if chunk.symbol_name and chunk.symbol_name.lower() in q_lower:
-                lexical_score += 0.5
+            if chunk.symbol_name:
+                sym_lower = chunk.symbol_name.lower()
+                if sym_lower in q_lower:
+                    lexical_score += 0.55
+                elif any(t in sym_lower for t in q_terms):
+                    lexical_score += 0.30
 
-            token_hits = sum(1 for t in q_tokens if t in content_lower)
-            lexical_score += (token_hits / max(1, len(q_tokens))) * 0.5
+            if any(t in path_lower for t in q_terms):
+                lexical_score += 0.20
 
-            # Combined hybrid score (60% vector, 40% lexical)
-            hybrid_score = (v_score * 0.6) + (lexical_score * 0.4)
+            if q_terms:
+                token_hits = sum(1 for t in q_terms if t in content_lower)
+                lexical_score += (token_hits / len(q_terms)) * 0.45
+
+            lexical_score = min(1.0, lexical_score)
+
+            # Combined hybrid score (55% deterministic vector, 45% full-corpus lexical/symbol)
+            hybrid_score = (v_score * 0.55) + (lexical_score * 0.45)
 
             results.append({
                 "chunk_id": chunk.chunk_id,

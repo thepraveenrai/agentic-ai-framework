@@ -1,14 +1,14 @@
 """Vector Embedding Engine.
 
-Provides dense embeddings for code and text retrieval. Includes an ultra-fast,
-deterministic semantic n-gram vectorizer for offline/local execution, plus
-support for OpenAI/OpenRouter embeddings.
+Provides deterministic, zero-dependency dense embeddings for code and text
+retrieval using signed SHA-256 feature hashing over identifier-aware tokens
+and n-gram bigrams.
 """
 
+import hashlib
 import math
 import re
 from typing import List
-from agentic_framework.config import settings
 
 
 def cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
@@ -24,29 +24,33 @@ def cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
 
 
 class EmbeddingEngine:
-    """Embeds code snippets and search queries into normalized dense vectors."""
+    """Embeds code snippets and search queries into deterministic normalized dense vectors."""
 
     VECTOR_DIM = 128
 
     def _tokenize(self, text: str) -> List[str]:
-        """Extract code tokens, camelCase parts, and identifier names."""
-        clean = re.sub(r"[\W_]+", " ", text.lower())
+        """Extract code tokens, splitting camelCase/snake_case identifiers and bigrams."""
+        # Split camelCase / PascalCase boundaries before lowercasing
+        expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
+        clean = re.sub(r"[\W_]+", " ", expanded.lower())
         tokens = [t for t in clean.split() if len(t) > 1]
-        # Also add bigrams for local semantic context
-        bigrams = [f"{tokens[i]}_{tokens[i+1]}" for i in range(len(tokens) - 1)]
+        # Add adjacent bigrams for local syntactic/semantic context
+        bigrams = [f"{tokens[i]}_{tokens[i + 1]}" for i in range(len(tokens) - 1)]
         return tokens + bigrams
 
     def embed_text(self, text: str) -> List[float]:
-        """Produce a normalized 128-dimensional dense vector."""
+        """Produce a deterministic, L2-normalized 128-dimensional dense vector."""
         vec = [0.0] * self.VECTOR_DIM
         tokens = self._tokenize(text)
         if not tokens:
             return vec
 
         for token in tokens:
-            # Deterministic hash bucket
-            h = hash(token) % self.VECTOR_DIM
-            vec[h] += 1.0
+            # Deterministic cross-process hash via SHA-256 + signed feature hashing
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            bucket = int.from_bytes(digest[:4], "big") % self.VECTOR_DIM
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[bucket] += sign
 
         # L2 Normalize
         norm = math.sqrt(sum(v * v for v in vec))

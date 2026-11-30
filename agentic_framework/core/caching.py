@@ -35,6 +35,7 @@ class FrameworkCache:
         # In-memory stores
         self._llm_store: Dict[str, Dict[str, Any]] = {}
         self._file_hashes: Dict[str, str] = {}
+        self.last_hit_tokens: int = 0
         self._stats = {
             "hits": 0,
             "misses": 0,
@@ -92,6 +93,7 @@ class FrameworkCache:
 
     def get_llm_response(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """Retrieve cached LLM response if valid and not expired."""
+        self.last_hit_tokens = 0
         if not self.enabled:
             return None
 
@@ -110,6 +112,7 @@ class FrameworkCache:
         # Cache Hit!
         self._stats["hits"] += 1
         saved_tokens = entry.get("tokens", 0)
+        self.last_hit_tokens = saved_tokens
         self._stats["tokens_saved"] += saved_tokens
         # Estimated cost saved ($0.20 per 1M tokens)
         self._stats["cost_saved_usd"] += round(saved_tokens * 0.0000002, 6)

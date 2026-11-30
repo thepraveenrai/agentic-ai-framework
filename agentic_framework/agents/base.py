@@ -4,6 +4,9 @@ Orchestrates reasoning, tool dispatching via MCP, guardrails enforcement,
 HITL approval gates, and observability tracing.
 """
 
+import ast
+import json
+import re
 import time
 from typing import List, Dict, Any, Optional, Tuple
 from agentic_framework.core.llm import llm_client
@@ -83,7 +86,11 @@ class BaseAgent:
                                 "type": "function",
                                 "function": {
                                     "name": tc["name"],
-                                    "arguments": str(tc["arguments"]),
+                                    "arguments": (
+                                        tc["arguments"]
+                                        if isinstance(tc["arguments"], str)
+                                        else json.dumps(tc["arguments"])
+                                    ),
                                 },
                             }
                             for tc in response.tool_calls
@@ -102,7 +109,6 @@ class BaseAgent:
                                 t_args = inner
                             elif isinstance(inner, str):
                                 try:
-                                    import json, ast
                                     t_args = json.loads(inner) if inner.startswith("{") else ast.literal_eval(inner)
                                 except Exception:
                                     pass
@@ -118,10 +124,22 @@ class BaseAgent:
                         if not tool_def:
                             res_str = f"Error: Tool '{t_name}' not found."
                             t_status = "error"
+                        elif not isinstance(t_args, dict):
+                            res_str = f"Error: Invalid arguments format for tool '{t_name}'."
+                            t_status = "error"
                         else:
                             try:
                                 res_str = str(tool_def.func(**t_args))
-                                t_status = "success"
+                                if res_str.startswith((
+                                    "Error:",
+                                    "Patch failed:",
+                                    "Failed to ",
+                                    "Security Error:",
+                                    "Security Guardrail Blocked",
+                                )):
+                                    t_status = "error"
+                                else:
+                                    t_status = "success"
                             except Exception as e:
                                 res_str = f"Tool execution exception: {e}"
                                 t_status = "error"
@@ -203,7 +221,6 @@ class BaseAgent:
         text_lower = final_answer.lower()
 
         # 1. Check for explicit confidence in agent output
-        import re
         conf_match = re.search(r"confidence[:\s]+([0-9]*\.?[0-9]+)", text_lower)
         if conf_match:
             try:

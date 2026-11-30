@@ -9,6 +9,7 @@ import json
 from typing import Dict, Any, Optional
 from agentic_framework.mcp.tools import tool_registry
 from agentic_framework.config import settings
+from agentic_framework.core.hitl import hitl_manager
 from agentic_framework.observability.logger import logger
 
 
@@ -103,19 +104,28 @@ class MCPServer:
 
     def run_stdio(self) -> None:
         """Run MCP Server loop reading lines from stdin and writing to stdout."""
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                req = json.loads(line)
-                resp = self.handle_request(req)
-                sys.stdout.write(json.dumps(resp) + "\n")
-                sys.stdout.flush()
-            except Exception as e:
-                err_resp = self._error(None, -32700, f"Parse error: {str(e)}")
-                sys.stdout.write(json.dumps(err_resp) + "\n")
-                sys.stdout.flush()
+        logger.set_stdio_mode(True)
+        hitl_manager.set_stdio_mode(True)
+        try:
+            for line in sys.stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    req = json.loads(line)
+                    # JSON-RPC 2.0 notifications (e.g. notifications/initialized) have no id and expect no reply
+                    if "id" not in req and str(req.get("method", "")).startswith("notifications/"):
+                        continue
+                    resp = self.handle_request(req)
+                    sys.stdout.write(json.dumps(resp) + "\n")
+                    sys.stdout.flush()
+                except Exception as e:
+                    err_resp = self._error(None, -32700, f"Parse error: {str(e)}")
+                    sys.stdout.write(json.dumps(err_resp) + "\n")
+                    sys.stdout.flush()
+        finally:
+            hitl_manager.set_stdio_mode(False)
+            logger.set_stdio_mode(False)
 
 
 mcp_server = MCPServer()

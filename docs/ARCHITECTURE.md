@@ -1,6 +1,6 @@
 # Agentic AI Framework — System Architecture
 
-The **Agentic AI Framework** is a production-grade, project-agnostic autonomous software engineering framework designed to operate seamlessly on any local codebase. It integrates **Multi-Agent Orchestration**, **Codebase RAG (Retrieval-Augmented Generation)**, **Model Context Protocol (MCP)**, **Multi-Tier Caching**, **Dual-Phase Guardrails**, **Human-in-the-Loop (HITL)** controls, and **Real-Time Observability**.
+The **Agentic AI Framework** is a CLI-first, project-agnostic autonomous software engineering framework designed to operate safely and token-efficiently on any local codebase. It integrates a **Pre-Flight Prompt Compiler**, **Multi-Agent Orchestration with Regression Gating**, **Deterministic Codebase RAG**, **Model Context Protocol (MCP)** with **Enterprise SDLC Integrations**, **Multi-Tier Caching**, **Dual-Phase Guardrails**, **Human-in-the-Loop (HITL)** controls, and **JSON Trace Telemetry**.
 
 ---
 
@@ -8,20 +8,20 @@ The **Agentic AI Framework** is a production-grade, project-agnostic autonomous 
 
 ```mermaid
 graph TD
-    User["Developer / CLI"] --> Orchestrator["Multi-Agent Orchestrator (StateGraph & Dynamic Planner)"]
-    
+    User["Developer / CLI / IDE"] --> PC["Pre-Flight Prompt Compiler (Policy Gate & RAG Pre-Scoping)"]
+
     subgraph Guardrails ["Security & Quality Guardrails"]
         IG["Input Guardrail: Prompt Injection & Secret Redaction"]
-        OG["Output Guardrail: Dangerous Commands & AST Syntax Validator"]
+        OG["Output Guardrail: Workspace Sandbox, Command Blocker & AST/JSON Validator"]
     end
 
-    User --> IG --> Orchestrator
+    PC --> IG --> Orchestrator["Multi-Agent Orchestrator (TaskPlanner & Regression Gate)"]
 
     subgraph Agents ["Specialized AI Agents"]
         BFA["BugFixAgent (Triage, Root-Cause, Surgical Patches)"]
         TRA["TechReviewAgent (Security Audits, Architecture, Code Health)"]
         FDA["FeatureDevAgent (Requirements, Scaffolding, Implementation)"]
-        RTA["RegressionTestAgent (Test Synthesis, Test Runners, Matrix)"]
+        RTA["RegressionTestAgent (Targeted Regression Gatekeeper)"]
     end
 
     Orchestrator --> BFA
@@ -30,11 +30,11 @@ graph TD
     Orchestrator --> RTA
 
     subgraph CoreEngine ["Core Capabilities"]
-        RAG["RAG Engine (AST Parser, Hybrid Lexical/Vector Retriever)"]
-        MCP["MCP Layer (Model Context Protocol JSON-RPC 2.0 Server/Client)"]
-        Cache["Multi-Tier Cache (Exact LLM Hash, TTL, File Hashes)"]
-        HITL["HITL Controller (Interactive Approvals, Unified Diffs)"]
-        Obs["Observability Tracer (Spans, Tokens, Costs, JSON Traces)"]
+        RAG["RAG Engine (Python AST + Sliding Window, SHA-256 Feature Vectors, Hybrid Search)"]
+        MCP["MCP Layer (JSON-RPC 2.0 Server, Client Adapter, 18 Tools)"]
+        Cache["Multi-Tier Cache (SHA-256 LLM Cache, TTL, File Signatures)"]
+        HITL["HITL Controller (Unified Diff Approvals / MCP Host Delegation)"]
+        Obs["Observability Tracer (JSON Spans, Token Savings, Cost Telemetry)"]
     end
 
     BFA <--> CoreEngine
@@ -42,88 +42,49 @@ graph TD
     FDA <--> CoreEngine
     RTA <--> CoreEngine
 
-    CoreEngine --> OG --> TargetProject["Target Codebase (Any Language/Project)"]
+    CoreEngine --> OG --> TargetProject["Target Codebase & Enterprise Integrations"]
 ```
 
 ---
 
 ## 2. Core Architectural Pillars
 
-### A. The 4 Specialized AI Agents
-1. **`BugFixAgent`**:
-   - **Role:** Autonomous Software Debugger & Patch Engineer.
-   - **Mission:** Analyzes crash logs, stack traces, and failing tests. Retrieves surrounding code via RAG, formulates root-cause hypotheses, applies minimal surgical patches via `apply_patch`, and verifies the fix against test runners.
-2. **`TechReviewAgent`**:
-   - **Role:** Principal Architect & Security Auditor.
-   - **Mission:** Conducts deep static analysis and architectural audits. Identifies security vulnerabilities (e.g., OWASP top 10, untrusted `eval`, command injections, exposed keys), code smells, architectural misalignments, and assigns an objective readiness score (0–100).
-3. **`FeatureDevAgent`**:
-   - **Role:** Senior Software Feature Engineer.
-   - **Mission:** Translates high-level feature requirements into software architectures. Reads existing code idioms, scaffolds files or modifies modules, and integrates new functionality while preserving backward compatibility.
-4. **`RegressionTestAgent`**:
-   - **Role:** Autonomous Regression Verification Gatekeeper for BugFixAgent & FeatureDevAgent.
-   - **Mission:** Exclusively dedicated to verifying that code modifications made by `BugFixAgent` or `FeatureDevAgent` have NOT caused any regression issues. Auto-runs immediately whenever `BugFixAgent` or `FeatureDevAgent` executes, runs project test suites, detects broken tests or side-effects, adds regression assertions if needed, and delivers a definitive regression verdict.
+### A. Pre-Flight Prompt Compiler (`guardrails/prompt_compiler.py`)
+Runs locally at **0 LLM tokens** before orchestration:
+- **Policy Enforcement:** Blocks unsafe/anti-pattern prompts (disabling auth/permissions, disabling SSL/TLS verification, deleting failing tests, hardcoding secrets) with remediation hints.
+- **Typo & Reference Validation:** Checks filenames mentioned in the prompt against discovered workspace files using `difflib.get_close_matches`.
+- **Context Pre-Scoping:** Attaches detected tech stack (`ProjectAnalyzer`) and top-3 hybrid RAG candidate locations (`CodeRetriever`) into a `[COMPILED ENGINEERING CONTRACT]` so agents avoid exploratory tool loops.
 
----
+### B. The 4 Specialized AI Agents
+1. **`BugFixAgent`**: Root-cause diagnosis, RAG reconnaissance, minimal surgical patches (`apply_patch`), and test verification.
+2. **`TechReviewAgent`**: Read-only security, architecture, error-handling, and code-health audits producing a readiness score (`0–100`).
+3. **`FeatureDevAgent`**: Requirement implementation via `apply_patch` / `write_file` preserving project patterns and backward compatibility.
+4. **`RegressionTestAgent`**: Dedicated regression verification gatekeeper auto-chained after `BugFixAgent` or `FeatureDevAgent`, governed by `MultiAgentOrchestrator._evaluate_regression_gate()` (skips redundant runs on single-file $\le 12$-line high-confidence edits, and otherwise scopes execution exclusively to the matching test file).
 
-### B. Codebase RAG (Retrieval-Augmented Generation)
-The framework does not blindly feed entire codebases into LLM contexts:
-1. **AST Chunking (`indexer.py`):**
-   - Parses target codebases, respecting `.gitignore` and build artifact exclusions (`.git`, `node_modules`, `venv`, `dist`, etc.).
-   - Extracts symbol hierarchies (classes, functions, async functions, imports, docstrings).
-2. **Dense Embeddings & Vector Store (`embeddings.py`, `vector_store.py`):**
-   - Produces 128-dimensional normalized dense vectors using an ultra-fast semantic n-gram feature vectorizer for zero-cost, zero-latency local operations (with optional OpenAI/OpenRouter embedding fallback).
-   - In-memory and disk-persisted vector store utilizing **Cosine Similarity**.
-3. **Hybrid Retriever (`retriever.py`):**
-   - Combines semantic vector similarity with lexical BM25 token matching for exact symbol lookups (`60% vector + 40% lexical`).
+### C. Codebase RAG (`rag/`)
+1. **Codebase Indexer (`indexer.py`):** Discovers supported source/config files while skipping `settings.EXCLUDED_DIRS` (`.git`, `.venv`, `node_modules`, `__pycache__`, etc.). Uses Python `ast.parse()` to extract `FunctionDef`, `AsyncFunctionDef`, and `ClassDef` chunks, and overlapping line windows (`RAG_CHUNK_SIZE`, `RAG_CHUNK_OVERLAP`) for JS/TS/Go/Rust/Java/SQL/YAML/JSON/Markdown.
+2. **Deterministic Vectorizer & Store (`embeddings.py`, `vector_store.py`):** Tokenizes identifiers (including camelCase/snake_case splitting and bigrams) into **128-dimensional L2-normalized dense vectors** via deterministic SHA-256 signed feature hashing—requiring zero external embedding API calls or cost. Indexes persist per target project in `.agentic_cache/rag_index_<hash>.json` with `mtime_ns:size` file signatures for incremental reuse.
+3. **Full-Corpus Hybrid Retriever (`retriever.py`):** Evaluates **every** indexed chunk combining cosine similarity (`55%`) with lexical/symbol/path matching (`45%`), ensuring exact identifiers are never missed.
 
----
+### D. Model Context Protocol (MCP) & Enterprise Integrations (`mcp/`)
+- **`MCPServer` (`server.py`):** JSON-RPC 2.0 server (`initialize`, `tools/list`, `tools/call`, `ping`, and `notifications/*` handling). `run_stdio()` routes Rich logs to `sys.stderr` and sets `HITLManager` into stdio delegation mode so `sys.stdout` stays 100% valid JSON-RPC.
+- **`MCPClient` (`client.py`):** Extensible MCP manifest adapter supporting bound executor callbacks or external stdio JSON-RPC server commands.
+- **18 Registered Tools (`tools.py`):**
+  - *Workspace-Sandboxed Code & Execution Tools (8):* `read_file`, `write_file`, `apply_patch`, `list_directory`, `search_code`, `run_shell`, `run_project_tests`, `analyze_project` (`_resolve_path` enforces `is_relative_to(target_root)`).
+  - *Enterprise SDLC Integration Tools (`mcp/integrations/`, 10):* `gitlab_workflow`, `github_workflow`, `jira_update_status`, `jira_add_comment`, `jira_get_issue`, `gmail_send`, `gmail_reply`, `slack_send_message`, `slack_edit_message`, `slack_delete_message`.
 
-### C. Model Context Protocol (MCP) Integration
-Adheres strictly to the Anthropic/Linux Foundation **Model Context Protocol (MCP)** specification:
-- **`MCPServer` (`server.py`):** Exposes project inspection tools, RAG search, and file editing capabilities over standard JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`). Can run via standard input/output (stdio) to plug into external IDEs (Cursor, Claude Desktop, Antigravity).
-- **`MCPClient` (`client.py`):** Dynamically registers remote tools from external MCP servers (database connectors, GitHub MCP, cloud SDKs) into the agent's tool registry.
-- **Core MCP Tool Suite (`tools.py`):**
-  - `read_file(file_path, start_line, end_line)`
-  - `write_file(file_path, content)`
-  - `apply_patch(file_path, target_content, replacement_content)`
-  - `list_directory(directory_path)`
-  - `search_code(query, top_k)`
-  - `run_shell(command)`
-  - `run_project_tests(test_target)`
-  - `analyze_project()`
+### E. Input and Output Guardrails (`guardrails/`)
+- **Input Guardrails (`input_guardrails.py`):** Regex-based prompt injection/jailbreak detection and automatic redaction of OpenAI, OpenRouter, AWS (`AKIA...`), GitHub (`ghp_...`), private key headers, and inline credential assignments.
+- **Output Guardrails (`output_guardrails.py`):** Blocks destructive shell commands and credential leaks in commands/files, and validates **Python AST** (`ast.parse`) and **JSON** (`json.loads`) syntax prior to saving changes.
 
----
+### F. Multi-Tier Caching (`core/caching.py`)
+- **LLM Exact Hash Cache:** SHA-256 of `(model, messages, temperature, tools)` persisted in `.agentic_cache/llm_cache.json` with configurable TTL (default 24h), tracking hits, misses, tokens saved, and estimated cost savings.
+- **File Hash Tracking:** SHA-256 file hash cache utility (`file_hashes.json`) alongside RAG `mtime_ns:size` signatures.
 
-### D. Input and Output Guardrails
-- **Input Guardrails (`input_guardrails.py`):**
-  - Prompt Injection Defense: Detects override patterns ("ignore previous instructions", "system override", "reveal secret keys", "jailbreak").
-  - Secret Token Redaction: Automatically masks OpenAI, OpenRouter, AWS (`AKIA...`), GitHub (`ghp_...`), private keys, and passwords before prompt dispatch.
-- **Output Guardrails (`output_guardrails.py`):**
-  - Destructive Command Blocker: Blocks dangerous shell commands (`rm -rf /`, `rmdir /s /q C:\`, format commands, fork bombs, unauthorized network piping).
-  - AST Syntax Validator: Runs language-specific syntax validation (e.g. Python AST parser, JSON/YAML validator) on every proposed code edit before writing to disk.
+### G. Human-in-the-Loop (`core/hitl.py`)
+- **Risk Levels:** `LOW` (auto-approved in `on_modify`), `MEDIUM` (patches, file writes, Jira status, Slack delete), `HIGH` (shell commands, tests, GitLab/GitHub push/MR/PR, Gmail send/reply).
+- **Interactive Modes:** `always`, `on_modify`, `never` (`--no-hitl`), plus custom callback hooks and non-blocking MCP host delegation during `mcp-serve`.
 
----
-
-### E. Multi-Tier Caching System
-- **LLM Exact Hash Cache:** SHA-256 hash of `(model, messages, temperature, tools)`. Repeated queries return in `<1ms` without network calls or API costs.
-- **TTL Expiry:** Configurable cache TTL (default 24h).
-- **Telemetry Savings:** Tracks cache hits, misses, saved tokens, and estimated monetary cost savings.
-- **File Hash Cache:** Monitors file changes to avoid redundant AST re-indexing on unchanged code.
-
----
-
-### F. Human-in-the-Loop (HITL)
-Safety is paramount when an autonomous agent edits files or runs shell scripts:
-- **Risk Classification:**
-  - `LOW`: Read-only queries (auto-approved).
-  - `MEDIUM`: Code patches and file modifications (displays colorized unified diff, requests confirmation).
-  - `HIGH`: Shell command execution, test runs (requires explicit user confirmation).
-- **Interactive Actions:** `[y] Approve`, `[n] Reject`, `[f] Feedback` (allows user to provide custom guidance to the agent).
-- **Configurable Modes:** `--hitl=always`, `--hitl=on_modify` (default), or `--no-hitl` (headless/CI).
-
----
-
-### G. Observability & Tracing
-- **Telemetry Engine (`tracer.py`):** Records every agent thought, tool call, token count, execution latency, estimated USD cost, and span status.
-- **Traces Persistence:** Saved as structured JSON in `.agentic_traces/`.
-- **Clean CLI Observability:** Formatted, high-signal command-line output with noisy external loggers suppressed.
+### H. Structured Trace & Efficiency Telemetry (`observability/tracer.py`)
+- Records `TraceSession` and `SpanRecord` objects (agent thoughts, tool calls, latencies, token usage, cache hits, gate/compiler token savings, and prompt quality score) as JSON files in `.agentic_traces/`.
+- Aggregates cross-run metrics via `tracer.get_aggregate_stats()` and `agentic-ai stats`.

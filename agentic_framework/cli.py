@@ -21,10 +21,15 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
         pass
 
 from pathlib import Path
+from rich.panel import Panel
+from rich.table import Table
 from agentic_framework.config import settings
+from agentic_framework.core.caching import cache
+from agentic_framework.guardrails.prompt_compiler import prompt_compiler
 from agentic_framework.orchestrator.graph import orchestrator
 from agentic_framework.rag.retriever import retriever
 from agentic_framework.mcp.server import mcp_server
+from agentic_framework.observability.tracer import tracer
 from agentic_framework.observability.logger import logger, console
 
 
@@ -43,7 +48,7 @@ def main():
     common_parser.add_argument("--target-dir", "-d", default=".", help="Path to target project")
     common_parser.add_argument("--no-hitl", action="store_true", help="Run without human confirmation prompts")
     common_parser.add_argument("--model", "-m", help="Override LLM model name")
-    common_parser.add_argument("--provider", help="Override provider (openrouter, openai, mock)")
+    common_parser.add_argument("--provider", help="Override provider (openrouter, openai, anthropic, mock)")
     common_parser.add_argument("--verbose", "-v", action="store_true", help="Enable verbose/debug log output")
     common_parser.add_argument("--quiet", "-q", action="store_true", help="Show only warnings and errors")
 
@@ -92,6 +97,18 @@ def main():
 
     # 7. mcp-serve
     subparsers.add_parser("mcp-serve", help="Run standard MCP JSON-RPC server over stdio")
+
+    # 8. compile (Pre-flight Prompt Compiler & Policy Check)
+    comp_parser = subparsers.add_parser(
+        "compile",
+        help="Validate & enrich a developer prompt locally (0 LLM tokens) before execution",
+    )
+    comp_parser.add_argument("--target-dir", "-d", default=".", help="Path to target project")
+    comp_parser.add_argument("--task", "-t", required=True, help="Developer prompt to check/compile")
+
+    # 9. stats (Efficiency & Token Savings Telemetry)
+    stats_parser = subparsers.add_parser("stats", help="Show token usage, cache hit rate, and gate savings telemetry")
+    stats_parser.add_argument("--limit", type=int, default=100, help="Number of recent traces to aggregate")
 
     args = parser.parse_args()
 
@@ -158,12 +175,56 @@ def main():
 
     elif args.command == "index":
         settings.TARGET_PROJECT_PATH = str(Path(args.target_dir).resolve())
-        retriever.target_dir = Path(settings.TARGET_PROJECT_PATH)
         count = retriever.initialize_index(force_rebuild=args.rebuild)
         logger.success(f"Indexed {count} code chunks in {settings.TARGET_PROJECT_PATH}")
 
     elif args.command == "mcp-serve":
         mcp_server.run_stdio()
+
+    elif args.command == "compile":
+        target = Path(settings.TARGET_PROJECT_PATH).resolve()
+        res = prompt_compiler.compile(args.task, target_dir=target)
+        if not res.passed:
+            console.print(
+                Panel(
+                    f"[bold red]Blocked Before LLM Call (0 Tokens Spent)[/bold red]\n"
+                    f"Reason: {res.blocked_reason}\n"
+                    f"Remediation: {res.remediation_hint}",
+                    border_style="red",
+                    title="Prompt Compiler Policy Gate",
+                )
+            )
+            sys.exit(1)
+        body = (
+            f"[bold cyan]Intent:[/bold cyan] {res.detected_intent.upper()}  |  "
+            f"[bold green]Prompt Score:[/bold green] {res.quality_score}/100  |  "
+            f"[bold cyan]Est. Tokens Saved:[/bold cyan] ~{res.tokens_saved_estimate}\n\n"
+            f"{res.compiled_prompt}"
+        )
+        if res.preloaded_context:
+            body += f"\n\n[bold]Pre-Scoped Local Context:[/bold]\n{res.preloaded_context}"
+        console.print(Panel(body, border_style="cyan", title="Pre-Flight Compiled Prompt"))
+
+    elif args.command == "stats":
+        trace_stats = tracer.get_aggregate_stats(limit=args.limit)
+        cache_stats = cache.get_stats()
+
+        table = Table(title="Agentic AI Framework — Token & Efficiency Telemetry", header_style="bold cyan")
+        table.add_column("Metric", style="white")
+        table.add_column("Value", style="bold green")
+
+        table.add_row("Total Recorded Runs", str(trace_stats["total_runs"]))
+        table.add_row("Successful Runs", str(trace_stats["succeeded"]))
+        table.add_row("Bad Prompts Blocked (0 Tokens)", str(trace_stats["blocked_bad_prompts"]))
+        table.add_row("Avg Prompt Quality Score", f"{trace_stats['avg_prompt_quality_score']}/100")
+        table.add_row("Total Tokens Consumed", f"{trace_stats['total_tokens_used']:,}")
+        table.add_row("Tokens Saved (Cache)", f"{trace_stats['tokens_saved_cache']:,}")
+        table.add_row("Tokens Saved (Gates & Compiler)", f"{trace_stats['tokens_saved_gates_and_compiler']:,}")
+        table.add_row("Total Tokens Saved", f"{trace_stats['total_tokens_saved']:,} ({trace_stats['token_reduction_pct']}%)")
+        table.add_row("Regression Gates Skipped / Targeted", f"{trace_stats['regression_gates_skipped']} / {trace_stats['regression_gates_targeted']}")
+        table.add_row("Session Cache Hit Rate", f"{cache_stats.get('hit_rate_percent', 0.0)}% ({cache_stats.get('hits', 0)} hits)")
+        table.add_row("Total Cost / Est. Saved (USD)", f"${trace_stats['total_cost_usd']:.6f} / ${trace_stats['estimated_cost_saved_usd']:.6f}")
+        console.print(table)
 
 
 if __name__ == "__main__":

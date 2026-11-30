@@ -58,6 +58,14 @@ class AgentLogger:
     """Specialized clean logger for multi-agent interactions."""
 
     @staticmethod
+    def set_stdio_mode(enabled: bool) -> None:
+        """Route console logs to stderr during MCP stdio transport to keep stdout pure JSON-RPC."""
+        if enabled:
+            console.file = sys.stderr
+        else:
+            console._file = None
+
+    @staticmethod
     def _is_enabled(level_name: str) -> bool:
         """Check if message level satisfies configured settings.LOG_LEVEL."""
         configured = settings.LOG_LEVEL.upper() if hasattr(settings, "LOG_LEVEL") else "INFO"

@@ -99,11 +99,17 @@ class MCPToolRegistry:
         ]
 
     def _resolve_path(self, file_path: str) -> Path:
-        """Resolve path relative to target project root."""
-        target_root = settings.get_target_path()
+        """Resolve path relative to target project root and enforce workspace sandbox."""
+        target_root = settings.get_target_path().resolve()
         p = Path(file_path)
         if not p.is_absolute():
             p = (target_root / p).resolve()
+        else:
+            p = p.resolve()
+        if not p.is_relative_to(target_root):
+            raise PermissionError(
+                f"Access denied: '{file_path}' is outside target workspace '{target_root}'."
+            )
         return p
 
     def _register_default_tools(self) -> None:
@@ -444,7 +450,10 @@ class MCPToolRegistry:
     def _tool_read_file(self, file_path: str = "", start_line: Optional[int] = None, end_line: Optional[int] = None) -> str:
         if not file_path:
             return "Error: 'file_path' argument is required. Please specify the target file path."
-        p = self._resolve_path(file_path)
+        try:
+            p = self._resolve_path(file_path)
+        except PermissionError as e:
+            return f"Security Error: {e}"
         if not p.exists():
             return f"Error: File not found at {file_path}"
         try:
@@ -463,7 +472,10 @@ class MCPToolRegistry:
     def _tool_write_file(self, file_path: str = "", content: str = "") -> str:
         if not file_path:
             return "Error: 'file_path' argument is required."
-        p = self._resolve_path(file_path)
+        try:
+            p = self._resolve_path(file_path)
+        except PermissionError as e:
+            return f"Security Error: {e}"
         orig_content = p.read_text(encoding="utf-8", errors="replace") if p.exists() else ""
         diff_str = diff_utils.generate_diff(orig_content, content, file_path)
 
@@ -488,7 +500,10 @@ class MCPToolRegistry:
             return "Error: 'file_path' argument is required."
         if not target_content:
             return "Error: 'target_content' argument is required. Specify the exact lines to replace."
-        p = self._resolve_path(file_path)
+        try:
+            p = self._resolve_path(file_path)
+        except PermissionError as e:
+            return f"Security Error: {e}"
         if not p.exists():
             return f"Error: Target file does not exist at {file_path}"
 
@@ -516,7 +531,10 @@ class MCPToolRegistry:
         return f"Successfully applied surgical patch to {file_path}"
 
     def _tool_list_directory(self, directory_path: str = ".") -> str:
-        p = self._resolve_path(directory_path)
+        try:
+            p = self._resolve_path(directory_path)
+        except PermissionError as e:
+            return f"Security Error: {e}"
         if not p.exists():
             return f"Error: Directory not found at {directory_path}"
         try:

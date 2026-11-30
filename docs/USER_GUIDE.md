@@ -1,6 +1,6 @@
 # Agentic AI Framework — User Guide & Step-by-Step Manual
 
-This guide explains how to install, configure, and run the **Agentic AI Framework** on **any existing software project** on your system.
+This guide explains how to install, configure, and run the **Agentic AI Framework** on **any existing software project** from the command line or via MCP inside your IDE.
 
 ---
 
@@ -12,7 +12,7 @@ This guide explains how to install, configure, and run the **Agentic AI Framewor
 
 ### Step 1: Clone or Navigate to the Framework
 ```bash
-cd c:\Workspace\my-workpace\ArtificialIntelligence\agentic-ai-framework
+cd agentic-ai-framework
 ```
 
 ### Step 2: Create and Activate Virtual Environment
@@ -26,58 +26,60 @@ python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### Step 3: Install the Framework in Editable Mode
+### Step 3: Install in Editable Mode
 ```bash
 pip install -e .
 ```
-This registers the global CLI command `agentic-ai`.
+This registers the CLI command `agentic-ai`.
 
 ---
 
-## 2. API Configuration
+## 2. API & Enterprise Integration Configuration
 
-The framework comes preconfigured with OpenRouter and can also utilize OpenAI or Anthropic models.
+Copy `.env.example` to `.env`. The framework supports **OpenRouter**, **OpenAI**, **Anthropic**, and offline **Mock** mode (`mock`):
 
-Open `.env` in the framework root:
 ```env
 # Provider: "openrouter", "openai", "anthropic", or "mock"
 LLM_PROVIDER=openrouter
 
-# OpenRouter Configuration
 OPENROUTER_API_KEY=your-api-key-here
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 MODEL_NAME=deepseek/deepseek-v4-flash-0731
 MODEL_TEMPERATURE=0.0
 
-# Optional Guardrail & Cache controls
+# Optional Direct Provider Keys
+OPENAI_API_KEY=
+ANTHROPIC_API_KEY=
+
+# Guardrails, Cache & HITL controls
 GUARDRAILS_ENABLED=true
 CACHE_ENABLED=true
 HITL_ENABLED=true
 ```
 
+For enterprise MCP workflows, also configure the GitLab, GitHub, Jira, Gmail, and Slack variables documented in [`.env.example`](file:///c:/Workspace/my-workpace/ArtificialIntelligence/agentic-ai-framework/.env.example).
+
 ---
 
 ## 3. How to Use with ANY Existing Project
 
-The framework is completely **project-agnostic**. You can point it at any folder on your machine (Python backend, React/Next.js frontend, Go microservice, Rust CLI, Java Spring app, etc.).
+Pass the path to any codebase via `--target-dir` (or `-d`).
 
-Pass the path to your project with `--target-dir` (or `-d`).
-
-### Workflow 1: Automatic Bug Diagnosis & Patching (`fix`)
-When your project has a broken test, stack trace, or bug report:
+### Workflow 1: Pre-Flight Prompt Validation & Enrichment (`compile`)
+Test or refine a developer prompt at **0 LLM tokens** before running agents:
 ```bash
-agentic-ai fix --target-dir "C:\path\to\my-project" --issue "Users get ZeroDivisionError in pricing calculation when quantity is 0"
+agentic-ai compile --target-dir "demo_target_project" --task "fix bulk price bug"
 ```
-**What the Framework Does:**
-1. Discovers project files and builds the RAG code index.
-2. `BugFixAgent` retrieves the relevant code snippet using hybrid vector search.
-3. Diagnoses the defect, formulates a root cause analysis, and applies a surgical patch.
-4. Validates the fix using your project's test runner (`pytest`, `npm test`, `cargo test`, etc.).
+- Blocks anti-pattern prompts (e.g., disabling auth/SSL, deleting tests, hardcoding secrets).
+- Flags typos in referenced filenames and pre-scopes candidate files using local RAG.
 
----
+### Workflow 2: Automatic Bug Diagnosis & Patching (`fix`)
+```bash
+agentic-ai fix --target-dir "demo_target_project" --issue "ZeroDivisionError when quantity is 0 in calculator.py"
+```
+Runs `BugFixAgent` and evaluates the **Regression Gate** to decide whether `RegressionTestAgent` needs to execute targeted tests.
 
-### Workflow 2: Technical & Security Code Review (`review`)
-Audit your project for OWASP vulnerabilities, architecture anti-patterns, and code smells:
+### Workflow 3: Technical & Security Code Review (`review`)
 ```bash
 # Review entire target project
 agentic-ai review --target-dir "C:\path\to\my-project"
@@ -85,77 +87,42 @@ agentic-ai review --target-dir "C:\path\to\my-project"
 # Review a specific file
 agentic-ai review --target-dir "C:\path\to\my-project" --file "src/auth/jwt.py"
 ```
-**What the Framework Does:**
-- Runs static analysis and security checks (detecting dangerous `eval`, SQL injection risks, exposed credentials).
-- Evaluates modularity, Single Responsibility Principle, and code smells.
-- Produces a formatted report with:
-  - 🚨 Critical Vulnerabilities (Must Fix Immediately)
-  - ⚠️ Warnings & Code Smells
-  - 💡 Architecture & Performance Recommendations
-  - 📝 Readiness Score (0–100)
 
----
-
-### Workflow 3: New Feature Implementation (`feature`)
-Add a new feature, module, or endpoint to your project:
+### Workflow 4: New Feature Implementation (`feature`)
 ```bash
-agentic-ai feature --target-dir "C:\path\to\my-project" --spec "Add an export_to_csv() method on OrderService supporting date range filtering"
+agentic-ai feature --target-dir "C:\path\to\my-project" --spec "Add calculate_tax(amount, rate=8.0) in calculator.py"
 ```
-**What the Framework Does:**
-- `FeatureDevAgent` scans existing patterns and insertion points.
-- Implements the new feature cleanly using `apply_patch` or `write_file`.
-- Verifies code syntax and integrity through output guardrails.
 
----
-
-### Workflow 4: Regression Testing & Test Synthesis (`test`)
-Generate missing unit tests and ensure existing suites pass:
+### Workflow 5: Targeted Regression Verification (`test`)
 ```bash
 agentic-ai test --target-dir "C:\path\to\my-project" --focus "calculator.py"
 ```
-**What the Framework Does:**
-- Discovers the project test framework (`pytest`, `npm test`, etc.).
-- `RegressionTestAgent` analyzes edge cases (zero values, type mismatches, empty collections).
-- Synthesizes and writes new regression tests and executes the full suite.
 
----
-
-### Workflow 5: Full Multi-Agent Orchestration (`run`)
-For complex, multi-stage engineering tasks:
+### Workflow 6: Multi-Agent Orchestration (`run`)
+Supports single or combined intents (e.g. fix + review):
 ```bash
-agentic-ai run --target-dir "C:\path\to\my-project" --task "Implement discount coupon validation and verify with test suite"
+agentic-ai run --target-dir "C:\path\to\my-project" --task "Fix discount bug and review security"
 ```
-**What the Framework Does:**
-- The **Orchestrator** decomposes your request into an optimal multi-agent sequence (e.g. `FeatureDevAgent` -> `RegressionTestAgent` -> `TechReviewAgent`).
-- Coordinates state, context, and artifacts across agents.
-- Delivers a unified execution summary.
+
+### Workflow 7: RAG Indexing (`index`) & Efficiency Telemetry (`stats`)
+```bash
+# Build or rebuild incremental RAG index
+agentic-ai index --target-dir "C:\path\to\my-project" --rebuild
+
+# View cumulative token usage, cache hits, gate skips, and cost savings
+agentic-ai stats
+```
 
 ---
 
 ## 4. Human-in-the-Loop (HITL) Controls
 
-By default, the framework enables interactive human approval before:
-1. Writing or modifying code files.
-2. Executing shell commands in the target project.
+By default (`HITL_MODE=on_modify`), the CLI pauses for interactive approval before modifying files or running shell commands/enterprise mutations:
+- **`y`** — Approve and execute.
+- **`n`** — Cancel operation.
+- **`f`** — Provide live textual feedback so the agent adapts.
 
-When a modification is proposed, a unified diff is displayed in the terminal:
-```text
-⚠️ Human-In-The-Loop Approval Required
-Action: apply_patch(calculator.py)
-Details:
---- a/calculator.py
-+++ b/calculator.py
-@@ -18,3 +18,3 @@
--    return unit_price / quantity
-+    return 0.0
-
-Do you approve this action? (yes / no / feedback) [y]:
-```
-- Type **`y`** to approve and apply the change.
-- Type **`n`** to cancel.
-- Type **`f`** to provide real-time textual feedback (e.g., *"Also handle negative quantities by raising a ValueError"*), and the agent will adapt its solution!
-
-To run fully autonomous (e.g., in CI/CD pipelines or headless scripts):
+To run headlessly in scripts or CI/CD:
 ```bash
 agentic-ai run --target-dir "C:\path\to\my-project" --task "..." --no-hitl
 ```
@@ -164,32 +131,29 @@ agentic-ai run --target-dir "C:\path\to\my-project" --task "..." --no-hitl
 
 ## 5. Model Context Protocol (MCP) Mode
 
-The framework can run as a standard MCP server to expose project tools to Cursor, Claude Desktop, Antigravity, or other MCP clients:
+Run the framework as a stdio JSON-RPC 2.0 MCP server for VS Code, Claude Desktop, Cursor, or Antigravity:
 ```bash
 agentic-ai mcp-serve
 ```
-This communicates over JSON-RPC 2.0 stdio adhering to the official Model Context Protocol.
+Exposes all **18 tools** (workspace-sandboxed file/RAG/test tools + GitLab, GitHub, Jira, Gmail, and Slack workflows). Logs route to `stderr` and tool confirmations delegate cleanly to the MCP host IDE.
 
 ---
 
-## 7. Python Programmatic SDK
-
-You can also import and control the framework directly inside your own Python code:
+## 6. Python Programmatic SDK
 
 ```python
 from agentic_framework.orchestrator.graph import orchestrator
 from agentic_framework.config import settings
 
-# Configure target project
-settings.TARGET_PROJECT_PATH = "C:/path/to/my-project"
+settings.TARGET_PROJECT_PATH = "demo_target_project"
 settings.HITL_ENABLED = False  # Headless mode
 
-# Run autonomous task
 result = orchestrator.run(
     task="Fix the ZeroDivisionError in calculator.py and ensure tests pass"
 )
 
 print("Trace ID:", result["trace_id"])
 print("Status:", result["status"])
+print("Metrics:", result["metrics"])
 print("Summary:", result["summary"])
 ```

@@ -53,10 +53,18 @@ class TraceSession:
     target_project: str
     end_time: Optional[str] = None
     duration_ms: float = 0.0
-    status: str = "in_progress"  # in_progress, success, failed
+    status: str = "in_progress"  # in_progress, success, failed, blocked, rejected
     total_spans: int = 0
     total_tokens: int = 0
     total_cost_usd: float = 0.0
+    cache_hits: int = 0
+    tokens_saved_by_cache: int = 0
+    tokens_saved_by_gates: int = 0
+    estimated_cost_saved_usd: float = 0.0
+    regression_gates_skipped: int = 0
+    regression_gates_targeted: int = 0
+    prompt_quality_score: int = 100
+    efficiency_events: List[Dict[str, Any]] = field(default_factory=list)
     spans: List[Dict[str, Any]] = field(default_factory=list)
     final_output: Optional[str] = None
 
@@ -148,6 +156,42 @@ class Tracer:
             cost = (prompt_tokens * 0.00000014) + (completion_tokens * 0.00000028)
             span.estimated_cost_usd += round(cost, 6)
 
+    def record_cache_hit(self, tokens_saved: int) -> None:
+        """Record LLM response cache hit savings in the active trace."""
+        if not self.active_trace:
+            return
+        self.active_trace.cache_hits += 1
+        self.active_trace.tokens_saved_by_cache += max(0, tokens_saved)
+        cost_saved = round(max(0, tokens_saved) * 0.0000002, 6)
+        self.active_trace.estimated_cost_saved_usd = round(
+            self.active_trace.estimated_cost_saved_usd + cost_saved, 6
+        )
+
+    def record_efficiency_saving(self, category: str, tokens_saved: int, detail: str = "") -> None:
+        """Record token savings from regression gating or pre-flight prompt scoping."""
+        if not self.active_trace:
+            return
+        tokens_saved = max(0, tokens_saved)
+        self.active_trace.tokens_saved_by_gates += tokens_saved
+        cost_saved = round(tokens_saved * 0.0000002, 6)
+        self.active_trace.estimated_cost_saved_usd = round(
+            self.active_trace.estimated_cost_saved_usd + cost_saved, 6
+        )
+        if category == "regression_gate_skip":
+            self.active_trace.regression_gates_skipped += 1
+        elif category == "regression_gate_targeted":
+            self.active_trace.regression_gates_targeted += 1
+        self.active_trace.efficiency_events.append({
+            "category": category,
+            "tokens_saved": tokens_saved,
+            "detail": detail,
+        })
+
+    def set_prompt_quality_score(self, score: int) -> None:
+        """Record compiled prompt specificity/quality score in the active trace."""
+        if self.active_trace:
+            self.active_trace.prompt_quality_score = score
+
     def end_span(
         self,
         span_id: str,
@@ -226,6 +270,44 @@ class Tracer:
             with open(file_path, "r", encoding="utf-8") as f:
                 return json.load(f)
         return None
+
+    def get_aggregate_stats(self, limit: int = 100) -> Dict[str, Any]:
+        """Compute aggregate token usage, savings, and efficiency telemetry across traces."""
+        traces = self.get_recent_traces(limit=limit)
+        total_runs = len(traces)
+        succeeded = sum(1 for t in traces if t.get("status") == "success")
+        blocked = sum(1 for t in traces if t.get("status") == "blocked")
+        total_tokens = sum(t.get("total_tokens", 0) for t in traces)
+        saved_cache = sum(t.get("tokens_saved_by_cache", 0) for t in traces)
+        saved_gates = sum(t.get("tokens_saved_by_gates", 0) for t in traces)
+        total_saved = saved_cache + saved_gates
+        total_cost = round(sum(t.get("total_cost_usd", 0.0) for t in traces), 6)
+        cost_saved = round(sum(t.get("estimated_cost_saved_usd", 0.0) for t in traces), 6)
+        gates_skipped = sum(t.get("regression_gates_skipped", 0) for t in traces)
+        gates_targeted = sum(t.get("regression_gates_targeted", 0) for t in traces)
+        avg_prompt_score = (
+            round(sum(t.get("prompt_quality_score", 100) for t in traces) / total_runs, 1)
+            if total_runs > 0
+            else 0.0
+        )
+        baseline_tokens = total_tokens + total_saved
+        reduction_pct = round((total_saved / baseline_tokens) * 100.0, 1) if baseline_tokens > 0 else 0.0
+
+        return {
+            "total_runs": total_runs,
+            "succeeded": succeeded,
+            "blocked_bad_prompts": blocked,
+            "total_tokens_used": total_tokens,
+            "tokens_saved_cache": saved_cache,
+            "tokens_saved_gates_and_compiler": saved_gates,
+            "total_tokens_saved": total_saved,
+            "token_reduction_pct": reduction_pct,
+            "total_cost_usd": total_cost,
+            "estimated_cost_saved_usd": cost_saved,
+            "regression_gates_skipped": gates_skipped,
+            "regression_gates_targeted": gates_targeted,
+            "avg_prompt_quality_score": avg_prompt_score,
+        }
 
 
 # Global tracer instance

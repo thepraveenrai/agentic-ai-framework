@@ -2,7 +2,7 @@
 
 Integrated with:
 - Multi-tier Caching (exact hash matching with TTL)
-- Input & Output Guardrails (prompt injection & secrets filtering)
+- Input Guardrails (prompt injection & secrets redaction; Output Guardrails run at tool execution time)
 - Observability Telemetry (latency, token counting, cost calculation)
 """
 
@@ -65,6 +65,17 @@ class UnifiedLLMClient:
                 base_url=settings.OPENAI_BASE_URL,
                 timeout=settings.REQUEST_TIMEOUT_SECONDS,
             )
+        elif self.provider == "anthropic":
+            self._client = OpenAI(
+                api_key=settings.ANTHROPIC_API_KEY or "missing-key",
+                base_url="https://api.anthropic.com/v1/",
+                timeout=settings.REQUEST_TIMEOUT_SECONDS,
+            )
+        else:
+            logger.warning(
+                f"Unknown LLM_PROVIDER '{self.provider}'; falling back to local mock mode."
+            )
+            self._client = None
 
     def chat(
         self,
@@ -82,20 +93,20 @@ class UnifiedLLMClient:
 
         temp = temperature if temperature is not None else settings.MODEL_TEMPERATURE
 
-        # 1. Input Guardrails on the latest user/task message
+        # 1. Input Guardrails on user/task messages
         for msg in reversed(messages):
-            if msg.get("role") in ("user", "system"):
-                res = input_guardrails.validate(msg.get("content", ""))
+            if msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                res = input_guardrails.validate(msg["content"])
                 if not res.passed:
                     logger.error(f"Guardrail violation: {res.blocked_reason}")
                     return LLMResponse(content=f"Error: Blocked by input guardrail - {res.blocked_reason}")
                 msg["content"] = res.sanitized_text
-                break
 
         # 2. Check Cache
         cache_key = cache.compute_llm_key(self.model, messages, temp, tools)
         cached_val = cache.get_llm_response(cache_key)
         if cached_val:
+            tracer.record_cache_hit(cache.last_hit_tokens)
             return LLMResponse(
                 content=cached_val.get("content"),
                 tool_calls=cached_val.get("tool_calls", []),

@@ -42,3 +42,47 @@ def test_hybrid_code_retriever():
     results = retriever.search("calculate_bulk_price quantity zero", top_k=2)
     assert len(results) > 0
     assert "calculator.py" in results[0]["file_path"]
+
+
+def test_embeddings_are_deterministic_across_processes():
+    import json
+    import subprocess
+    import sys
+
+    sample = "def calculateBulkPrice(unit_price, quantity):"
+    in_proc = embedding_engine.embed_text(sample)
+
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            "-c",
+            "import json; from agentic_framework.rag.embeddings import embedding_engine; "
+            f"print(json.dumps(embedding_engine.embed_text({sample!r})))",
+        ],
+        text=True,
+    )
+    sub_proc = json.loads(out.strip())
+    assert in_proc == sub_proc
+
+
+def test_rag_incremental_cache_and_full_corpus_lexical_search(tmp_path):
+    proj = tmp_path / "rag_proj"
+    proj.mkdir()
+    (proj / "alpha.py").write_text("def handle_orders():\n    return 'orders'\n", encoding="utf-8")
+    (proj / "rare_auth.py").write_text(
+        "def verify_xy99_token(tok):\n    return tok == 'ERR_TOKEN_99'\n",
+        encoding="utf-8",
+    )
+
+    ret = CodeRetriever(proj)
+    count1 = ret.initialize_index(force_rebuild=False)
+    assert count1 == 2
+
+    # Second call with unchanged files should reuse cached index without rebuilding
+    count2 = ret.initialize_index(force_rebuild=False)
+    assert count2 == 2
+
+    results = ret.search("verify_xy99_token", top_k=1)
+    assert len(results) == 1
+    assert results[0]["file_path"] == "rare_auth.py"
+    assert results[0]["symbol_name"] == "verify_xy99_token"
