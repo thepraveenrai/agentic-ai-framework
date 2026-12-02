@@ -10,11 +10,15 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_FRAMEWORK_ROOT = Path(__file__).resolve().parent.parent
+_FRAMEWORK_ENV_FILE = _FRAMEWORK_ROOT / ".env"
+
+
 class FrameworkSettings(BaseSettings):
     """Central configuration for Agentic AI Framework."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_FRAMEWORK_ENV_FILE, ".env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )

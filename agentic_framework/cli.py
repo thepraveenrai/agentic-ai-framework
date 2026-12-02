@@ -110,6 +110,13 @@ def main():
     stats_parser = subparsers.add_parser("stats", help="Show token usage, cache hit rate, and gate savings telemetry")
     stats_parser.add_argument("--limit", type=int, default=100, help="Number of recent traces to aggregate")
 
+    # 10. web (Web UI & Local API Server)
+    web_parser = subparsers.add_parser("web", help="Launch the Web UI dashboard, MCP playground, and .env Settings page")
+    web_parser.add_argument("--host", default="127.0.0.1", help="Host interface to bind (default: 127.0.0.1)")
+    web_parser.add_argument("--port", type=int, default=8080, help="Port to listen on (default: 8080)")
+    web_parser.add_argument("--target-dir", "-d", default=".", help="Default target project directory")
+    web_parser.add_argument("--no-open", action="store_true", help="Do not automatically open a browser tab")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -222,9 +229,18 @@ def main():
         table.add_row("Tokens Saved (Gates & Compiler)", f"{trace_stats['tokens_saved_gates_and_compiler']:,}")
         table.add_row("Total Tokens Saved", f"{trace_stats['total_tokens_saved']:,} ({trace_stats['token_reduction_pct']}%)")
         table.add_row("Regression Gates Skipped / Targeted", f"{trace_stats['regression_gates_skipped']} / {trace_stats['regression_gates_targeted']}")
-        table.add_row("Session Cache Hit Rate", f"{cache_stats.get('hit_rate_percent', 0.0)}% ({cache_stats.get('hits', 0)} hits)")
+        table.add_row("Session Cache Hit Rate", f"{cache_stats.get('hit_rate_pct', 0.0)}% ({cache_stats.get('hits', 0)} hits)")
         table.add_row("Total Cost / Est. Saved (USD)", f"${trace_stats['total_cost_usd']:.6f} / ${trace_stats['estimated_cost_saved_usd']:.6f}")
         console.print(table)
+
+    elif args.command == "web":
+        from agentic_framework.web.server import run_web_server
+
+        run_web_server(
+            host=args.host,
+            port=args.port,
+            open_browser=not args.no_open,
+        )
 
 
 if __name__ == "__main__":

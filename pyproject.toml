@@ -26,6 +26,9 @@ agentic-ai = "agentic_framework.cli:main"
 where = ["."]
 include = ["agentic_framework*"]
 
+[tool.setuptools.package-data]
+"agentic_framework.web" = ["static/*"]
+
 [tool.pyright]
 venvPath = "."
 venv = ".venv"

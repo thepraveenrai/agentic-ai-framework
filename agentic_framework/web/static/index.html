@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agentic AI Framework</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">A</div>
+        <div>
+          <div class="brand-title">Agentic AI</div>
+          <div class="brand-sub">Engineering Framework</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="workbench">
+          <span class="nav-dot"></span> Workbench
+        </button>
+        <button class="nav-item" data-view="compiler">
+          <span class="nav-dot"></span> Prompt Compiler
+        </button>
+        <button class="nav-item" data-view="rag">
+          <span class="nav-dot"></span> Codebase RAG
+        </button>
+        <button class="nav-item" data-view="mcp">
+          <span class="nav-dot"></span> MCP Server
+        </button>
+        <button class="nav-item" data-view="telemetry">
+          <span class="nav-dot"></span> Telemetry &amp; Traces
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-dot"></span> Settings (.env)
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-card">
+          <div class="status-row">
+            <span class="label">Provider</span>
+            <span id="sidebar-provider" class="badge">—</span>
+          </div>
+          <div class="status-row">
+            <span class="label">Model</span>
+            <span id="sidebar-model" class="mono small truncate">—</span>
+          </div>
+          <div class="status-row">
+            <span class="label">MCP Tools</span>
+            <span id="sidebar-tools" class="mono small">18</span>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="view-title">Workbench</h1>
+          <p id="view-subtitle" class="muted">Run multi-agent workflows (run, fix, feature, review, test) with HITL &amp; guardrails</p>
+        </div>
+        <div class="topbar-actions">
+          <span id="health-pill" class="pill pill-ok">Connected</span>
+        </div>
+      </header>
+
+      <!-- 1. WORKBENCH VIEW -->
+      <section id="view-workbench" class="view active">
+        <div class="card">
+          <div class="mode-tabs" id="workflow-modes">
+            <button class="mode-tab active" data-mode="run">Auto Run</button>
+            <button class="mode-tab" data-mode="fix">Bug Fix</button>
+            <button class="mode-tab" data-mode="feature">Feature Dev</button>
+            <button class="mode-tab" data-mode="review">Tech Review</button>
+            <button class="mode-tab" data-mode="test">Regression Test</button>
+          </div>
+
+          <div class="grid-2 mt-16">
+            <div class="field">
+              <label for="wb-target-dir">Target Project Directory</label>
+              <div class="input-row">
+                <input id="wb-target-dir" type="text" placeholder="e.g. demo_target_project or ." />
+                <button id="wb-analyze-btn" class="btn btn-secondary" type="button">Inspect</button>
+              </div>
+            </div>
+            <div class="field" id="wb-extra-field" style="display:none;">
+              <label id="wb-extra-label" for="wb-extra-input">Target File</label>
+              <input id="wb-extra-input" type="text" placeholder="Optional path or focus" />
+            </div>
+          </div>
+
+          <div id="wb-project-info" class="info-strip" style="display:none;"></div>
+
+          <div class="field mt-12">
+            <label id="wb-task-label" for="wb-task">Task Specification</label>
+            <textarea id="wb-task" rows="4" placeholder="Describe the bug fix, feature, review, or multi-agent task..."></textarea>
+          </div>
+
+          <div class="grid-3 mt-12">
+            <div class="field">
+              <label for="wb-provider">Provider Override (optional)</label>
+              <select id="wb-provider">
+                <option value="">Use .env default</option>
+                <option value="openrouter">openrouter</option>
+                <option value="openai">openai</option>
+                <option value="anthropic">anthropic</option>
+                <option value="mock">mock (offline)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="wb-model">Model Override (optional)</label>
+              <input id="wb-model" type="text" placeholder="Leave blank for .env default" />
+            </div>
+            <div class="field checkbox-field">
+              <label class="checkbox-label">
+                <input id="wb-hitl" type="checkbox" checked />
+                <span>Interactive HITL Approval</span>
+              </label>
+              <span class="muted small">Pauses for confirmation on edits, shell, PRs &amp; messages</span>
+            </div>
+          </div>
+
+          <div class="actions-bar mt-16">
+            <button id="wb-precheck-btn" class="btn btn-secondary" type="button">Pre-Flight Check (0 Tokens)</button>
+            <button id="wb-run-btn" class="btn btn-primary" type="button">Run Workflow</button>
+          </div>
+        </div>
+
+        <!-- Pending HITL Approval Banner -->
+        <div id="hitl-card" class="card card-warning mt-16" style="display:none;">
+          <div class="card-header">
+            <div>
+              <span class="pill pill-warn">Human Approval Required</span>
+              <h3 id="hitl-action" class="mt-8"></h3>
+            </div>
+            <span id="hitl-risk" class="badge"></span>
+          </div>
+          <pre id="hitl-details" class="code-box mt-12"></pre>
+          <div class="field mt-12">
+            <label for="hitl-feedback">Optional Feedback / Rejection Reason</label>
+            <input id="hitl-feedback" type="text" placeholder="Provide instructions if requesting changes..." />
+          </div>
+          <div class="actions-bar mt-12">
+            <button id="hitl-approve-btn" class="btn btn-primary" type="button">Approve &amp; Execute</button>
+            <button id="hitl-feedback-btn" class="btn btn-secondary" type="button">Send Feedback</button>
+            <button id="hitl-reject-btn" class="btn btn-danger" type="button">Reject</button>
+          </div>
+        </div>
+
+        <!-- Pre-Flight Preview inside Workbench -->
+        <div id="wb-precheck-out" class="card mt-16" style="display:none;"></div>
+
+        <!-- Workflow Execution Result -->
+        <div id="wb-result-card" class="card mt-16" style="display:none;">
+          <div class="card-header">
+            <h3 id="wb-result-title">Execution Output</h3>
+            <span id="wb-result-status" class="pill"></span>
+          </div>
+          <div id="wb-result-metrics" class="metrics-grid mt-12"></div>
+          <pre id="wb-result-summary" class="code-box mt-12"></pre>
+        </div>
+      </section>
+
+      <!-- 2. PROMPT COMPILER VIEW -->
+      <section id="view-compiler" class="view">
+        <div class="card">
+          <h3>Pre-Flight Prompt Compiler &amp; Policy Gate (0 LLM Tokens)</h3>
+          <p class="muted mt-4">Validates prompts against security/quality policies, catches filename typos, and enriches context using local RAG.</p>
+          <div class="grid-2 mt-16">
+            <div class="field">
+              <label for="comp-target-dir">Target Project Directory</label>
+              <input id="comp-target-dir" type="text" placeholder="." />
+            </div>
+          </div>
+          <div class="field mt-12">
+            <label for="comp-task">Developer Prompt</label>
+            <textarea id="comp-task" rows="4" placeholder="e.g. Fix ZeroDivisionError in calculator.py"></textarea>
+          </div>
+          <div class="actions-bar mt-16">
+            <button id="comp-run-btn" class="btn btn-primary" type="button">Compile &amp; Validate</button>
+          </div>
+        </div>
+        <div id="comp-output" class="card mt-16" style="display:none;"></div>
+      </section>
+
+      <!-- 3. RAG VIEW -->
+      <section id="view-rag" class="view">
+        <div class="card">
+          <h3>Codebase Indexer &amp; Hybrid Search</h3>
+          <div class="grid-2 mt-16">
+            <div class="field">
+              <label for="rag-target-dir">Target Project Directory</label>
+              <input id="rag-target-dir" type="text" placeholder="." />
+            </div>
+            <div class="field checkbox-field">
+              <label class="checkbox-label">
+                <input id="rag-rebuild" type="checkbox" />
+                <span>Force Full Rebuild</span>
+              </label>
+              <span class="muted small">Re-indexes all files instead of using incremental file signatures</span>
+            </div>
+          </div>
+          <div class="actions-bar mt-12">
+            <button id="rag-index-btn" class="btn btn-secondary" type="button">Index Codebase</button>
+          </div>
+          <div id="rag-index-status" class="info-strip mt-12" style="display:none;"></div>
+
+          <hr class="divider" />
+
+          <div class="field">
+            <label for="rag-query">Semantic &amp; Lexical Code Search</label>
+            <div class="input-row">
+              <input id="rag-query" type="text" placeholder="Search symbol names, functions, or behavior..." />
+              <input id="rag-topk" type="number" min="1" max="20" value="5" style="width: 84px;" />
+              <button id="rag-search-btn" class="btn btn-primary" type="button">Search</button>
+            </div>
+          </div>
+        </div>
+        <div id="rag-results" class="mt-16"></div>
+      </section>
+
+      <!-- 4. MCP SERVER VIEW -->
+      <section id="view-mcp" class="view">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>MCP Server — Setup, Usage &amp; Live Explorer</h3>
+              <p class="muted small mt-4">Model Context Protocol (JSON-RPC 2.0) server exposing all framework &amp; enterprise tools to IDEs (VS Code, Cursor, Claude, Antigravity) and HTTP clients.</p>
+            </div>
+            <span id="mcp-proto-badge" class="pill pill-ok">JSON-RPC 2.0</span>
+          </div>
+
+          <div class="steps-grid mt-16">
+            <div class="step-box">
+              <div class="step-num">1</div>
+              <div>
+                <strong>Start or Connect via Stdio</strong>
+                <p class="muted small mt-4">IDE hosts launch the MCP server automatically via <code>stdio</code> (<code>stdin</code>/<code>stdout</code> JSON-RPC, logs on <code>stderr</code>, approvals delegated to the IDE).</p>
+              </div>
+            </div>
+            <div class="step-box">
+              <div class="step-num">2</div>
+              <div>
+                <strong>Configure Tokens (Optional)</strong>
+                <p class="muted small mt-4">File, RAG, and test tools work immediately. For GitHub, GitLab, Jira, Gmail, or Slack tools, add keys in <button type="button" class="link-btn" id="mcp-go-settings-btn">Settings (.env)</button>.</p>
+              </div>
+            </div>
+            <div class="step-box">
+              <div class="step-num">3</div>
+              <div>
+                <strong>Test Any Tool Right Here</strong>
+                <p class="muted small mt-4">Pick a tool below, fill the auto-generated form, or send raw JSON-RPC 2.0 payloads to <code>POST /api/mcp/rpc</code>.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-16">
+            <div class="field">
+              <label>Start Manually in Terminal (Stdio Mode)</label>
+              <div class="copy-row">
+                <pre id="mcp-start-cli" class="code-box flex-1"></pre>
+                <button type="button" class="btn btn-secondary copy-btn" data-copy-target="mcp-start-cli">Copy</button>
+              </div>
+              <div class="copy-row mt-8">
+                <pre id="mcp-start-py" class="code-box flex-1"></pre>
+                <button type="button" class="btn btn-secondary copy-btn" data-copy-target="mcp-start-py">Copy</button>
+              </div>
+              <p class="muted small mt-4">Tip: Stdio mode waits for JSON-RPC lines on <code>stdin</code> (it won't print a web URL). Use the HTTP JSON-RPC endpoint or IDE config on the right.</p>
+            </div>
+
+            <div class="field">
+              <div class="card-header">
+                <label>Client &amp; IDE Integration Snippets</label>
+                <div class="mode-tabs" style="border:none;padding:0;" id="mcp-snippet-tabs">
+                  <button type="button" class="mode-tab active" data-snippet="ide">Cursor / Claude / Antigravity</button>
+                  <button type="button" class="mode-tab" data-snippet="vscode">VS Code (.vscode/mcp.json)</button>
+                  <button type="button" class="mode-tab" data-snippet="http">HTTP JSON-RPC</button>
+                </div>
+              </div>
+              <pre id="mcp-snippet-box" class="code-box mt-8"></pre>
+              <div class="actions-bar mt-8">
+                <button id="mcp-copy-config-btn" class="btn btn-secondary" type="button">Copy Snippet</button>
+                <button id="mcp-refresh-btn" class="btn btn-secondary" type="button">Refresh Tools</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <h3>Interactive MCP Tool Runner</h3>
+            <div class="mode-tabs" style="border:none;padding:0;" id="mcp-runner-modes">
+              <button type="button" class="mode-tab active" data-runner="form">Easy Form Mode</button>
+              <button type="button" class="mode-tab" data-runner="rpc">Raw JSON-RPC 2.0</button>
+            </div>
+          </div>
+
+          <div id="mcp-form-runner" class="mt-12">
+            <div class="grid-2">
+              <div class="field">
+                <label for="mcp-tool-select">Select Tool</label>
+                <select id="mcp-tool-select"></select>
+              </div>
+              <div class="field">
+                <label for="mcp-target-dir">Target Project Directory</label>
+                <input id="mcp-target-dir" type="text" placeholder="." />
+              </div>
+            </div>
+
+            <div id="mcp-tool-meta" class="info-strip mt-12"></div>
+            <div id="mcp-dynamic-form" class="grid-2 mt-12"></div>
+
+            <details class="mt-12">
+              <summary class="small muted" style="cursor:pointer;">View / Edit Raw JSON Arguments</summary>
+              <textarea id="mcp-args-json" rows="4" class="mono mt-8">{}</textarea>
+            </details>
+
+            <div class="actions-bar mt-12">
+              <label class="checkbox-label">
+                <input id="mcp-auto-approve" type="checkbox" />
+                <span>Approve write / shell / external action for this call</span>
+              </label>
+              <button id="mcp-example-btn" class="btn btn-secondary" type="button">Fill Example</button>
+              <button id="mcp-call-btn" class="btn btn-primary" type="button">Run Tool (tools/call)</button>
+            </div>
+          </div>
+
+          <div id="mcp-rpc-runner" class="mt-12" style="display:none;">
+            <div class="actions-bar">
+              <span class="small muted">Presets:</span>
+              <button type="button" class="btn btn-secondary rpc-preset" data-method="initialize">initialize</button>
+              <button type="button" class="btn btn-secondary rpc-preset" data-method="tools/list">tools/list</button>
+              <button type="button" class="btn btn-secondary rpc-preset" data-method="tools/call">tools/call</button>
+              <button type="button" class="btn btn-secondary rpc-preset" data-method="ping">ping</button>
+            </div>
+            <div class="field mt-12">
+              <label for="mcp-rpc-payload">JSON-RPC 2.0 Request (<code>POST /api/mcp/rpc</code>)</label>
+              <textarea id="mcp-rpc-payload" rows="7" class="mono"></textarea>
+            </div>
+            <div class="actions-bar mt-12">
+              <label class="checkbox-label">
+                <input id="mcp-rpc-auto-approve" type="checkbox" />
+                <span>Approve HITL for this RPC call</span>
+              </label>
+              <button id="mcp-rpc-send-btn" class="btn btn-primary" type="button">Send JSON-RPC Request</button>
+            </div>
+          </div>
+
+          <pre id="mcp-call-output" class="code-box mt-12" style="display:none;"></pre>
+        </div>
+
+        <div class="card mt-16">
+          <div class="card-header">
+            <div>
+              <h3>Registered MCP Tools</h3>
+              <p class="muted small mt-4">Click any tool card to load it into the runner above. Risk levels: <code>low</code> (read-only), <code>medium</code> (file edits / Jira / Slack), <code>high</code> (shell / git push / email).</p>
+            </div>
+            <div class="input-row" style="max-width: 280px;">
+              <input id="mcp-filter" type="text" placeholder="Search tools..." />
+            </div>
+          </div>
+          <div class="mode-tabs mt-12" id="mcp-category-tabs">
+            <button type="button" class="mode-tab active" data-cat="all">All</button>
+            <button type="button" class="mode-tab" data-cat="files">Files &amp; RAG</button>
+            <button type="button" class="mode-tab" data-cat="execution">Shell &amp; Tests</button>
+            <button type="button" class="mode-tab" data-cat="git">GitHub &amp; GitLab</button>
+            <button type="button" class="mode-tab" data-cat="jira">Jira</button>
+            <button type="button" class="mode-tab" data-cat="gmail">Gmail</button>
+            <button type="button" class="mode-tab" data-cat="slack">Slack</button>
+          </div>
+          <div id="mcp-tools-list" class="tools-grid mt-12"></div>
+        </div>
+      </section>
+
+      <!-- 5. TELEMETRY & TRACES VIEW -->
+      <section id="view-telemetry" class="view">
+        <div class="card">
+          <div class="card-header">
+            <h3>Token Usage, Cache &amp; Efficiency Telemetry</h3>
+            <div class="actions-bar">
+              <button id="tel-refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+              <button id="tel-clear-cache-btn" class="btn btn-danger" type="button">Clear Cache</button>
+            </div>
+          </div>
+          <div id="tel-metrics" class="metrics-grid mt-16"></div>
+        </div>
+
+        <div class="card mt-16">
+          <h3>Recent Execution Traces</h3>
+          <div id="tel-traces" class="mt-12"></div>
+        </div>
+      </section>
+
+      <!-- 6. SETTINGS (.ENV) VIEW -->
+      <section id="view-settings" class="view">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Environment &amp; Integration Settings (<code>.env</code>)</h3>
+              <p id="settings-file-path" class="muted small mt-4"></p>
+            </div>
+            <button id="settings-save-btn" class="btn btn-primary" type="button">Save to .env</button>
+          </div>
+          <div id="settings-status-pills" class="status-pills mt-12"></div>
+          <div id="settings-banner" class="info-strip mt-12" style="display:none;"></div>
+        </div>
+        <div id="settings-groups" class="settings-grid mt-16"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
