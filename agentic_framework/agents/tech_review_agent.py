@@ -39,6 +39,7 @@ class TechReviewAgent(BaseAgent):
                 "read_file",
                 "list_directory",
                 "analyze_project",
+                "jira_get_issue",
             ],
             max_iterations=max_iterations,
         )

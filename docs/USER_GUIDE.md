@@ -57,7 +57,7 @@ CACHE_ENABLED=true
 HITL_ENABLED=true
 ```
 
-For enterprise MCP workflows, also configure the GitLab, GitHub, Jira, Gmail, and Slack variables documented in [`.env.example`](file:///c:/Workspace/my-workpace/ArtificialIntelligence/agentic-ai-framework/.env.example).
+For enterprise MCP workflows, also configure the GitLab, GitHub, Jira, Gmail, and Slack variables documented in [`.env.example`](../.env.example).
 
 ---
 

@@ -78,6 +78,23 @@ class OutputGuardrailEngine:
 
         return OutputGuardrailResult(passed=True, violations=[])
 
+    def validate_outbound_text(self, context_label: str, text: str) -> OutputGuardrailResult:
+        """Ensure outbound text (commits, PR/MR descriptions, emails, Slack, Jira) contains no secrets."""
+        if not settings.GUARDRAILS_ENABLED or not text:
+            return OutputGuardrailResult(passed=True, violations=[])
+
+        for pattern, secret_type in self.SECRET_PATTERNS:
+            if re.search(pattern, text):
+                violation = f"Exposed credential detected in {context_label}: {secret_type}"
+                logger.guardrail_alert("Output/OutboundSecretLeakage", violation, passed=False)
+                return OutputGuardrailResult(
+                    passed=False,
+                    violations=[violation],
+                    error_message=f"Outbound action blocked: {context_label} contains sensitive credential ({secret_type})",
+                )
+
+        return OutputGuardrailResult(passed=True, violations=[])
+
     def validate_code_syntax(self, file_path: str, code_content: str) -> OutputGuardrailResult:
         """Ensure proposed code has valid syntax and contains no exposed secrets."""
         if not settings.GUARDRAILS_ENABLED:

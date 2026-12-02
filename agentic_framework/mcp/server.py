@@ -4,6 +4,7 @@ Exposes project inspection tools, RAG search, and code editing capabilities
 to any MCP-compliant client or agent over stdio or JSON-RPC.
 """
 
+import inspect
 import sys
 import json
 from typing import Dict, Any, Optional
@@ -80,7 +81,21 @@ class MCPServer:
         if not tool:
             return self._error(req_id, -32602, f"Unknown tool: {name}")
 
+        try:
+            inspect.signature(tool.func).bind(**arguments)
+        except TypeError as exc:
+            return self._error(req_id, -32602, f"Invalid tool parameters for '{name}': {exc}")
+
         result_content = tool.func(**arguments)
+        result_text = str(result_content)
+        is_error = result_text.startswith((
+            "Error:",
+            "❌",
+            "⚠️",
+            "Security Error:",
+            "Security Guardrail Blocked",
+            "Tool execution exception:",
+        ))
         return {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -88,10 +103,10 @@ class MCPServer:
                 "content": [
                     {
                         "type": "text",
-                        "text": str(result_content),
+                        "text": result_text,
                     }
                 ],
-                "isError": False,
+                "isError": is_error,
             },
         }
 

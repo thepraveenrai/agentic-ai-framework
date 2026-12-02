@@ -8,7 +8,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Callable
+from typing import Dict, Any, List, Optional, Callable, Union
 from agentic_framework.config import settings
 from agentic_framework.core.hitl import hitl_manager, ActionRiskLevel
 from agentic_framework.guardrails.output_guardrails import output_guardrails
@@ -328,7 +328,7 @@ class MCPToolRegistry:
                     "required": ["issue_key", "comment"],
                 },
                 func=self._tool_jira_add_comment,
-                risk_level=ActionRiskLevel.LOW,
+                risk_level=ActionRiskLevel.MEDIUM,
             )
         )
 
@@ -357,10 +357,11 @@ class MCPToolRegistry:
                 parameters={
                     "type": "object",
                     "properties": {
-                        "to_email": {"type": "string", "description": "Recipient email address"},
+                        "to_email": {"type": "string", "description": "Recipient email address (or comma-separated addresses)"},
                         "subject": {"type": "string", "description": "Email subject"},
-                        "body": {"type": "string", "description": "Email body (plain text or markdown)"},
+                        "body": {"type": "string", "description": "Email body (plain text or HTML)"},
                         "cc": {"type": "array", "items": {"type": "string"}, "description": "Optional CC addresses"},
+                        "is_html": {"type": "boolean", "description": "Whether body is HTML (default: false)", "default": False},
                     },
                     "required": ["to_email", "subject", "body"],
                 },
@@ -382,8 +383,10 @@ class MCPToolRegistry:
                         "body": {"type": "string", "description": "Reply content"},
                         "in_reply_to": {"type": "string", "description": "Message-ID of the parent email"},
                         "references": {"type": "string", "description": "Optional chain of Message-IDs"},
+                        "cc": {"type": "array", "items": {"type": "string"}, "description": "Optional CC addresses"},
+                        "is_html": {"type": "boolean", "description": "Whether body is HTML (default: false)", "default": False},
                     },
-                    "required": ["to_email", "subject", "body", "in_reply_to"],
+                    "required": ["to_email", "subject", "body"],
                 },
                 func=self._tool_gmail_reply,
                 risk_level=ActionRiskLevel.HIGH,
@@ -405,7 +408,7 @@ class MCPToolRegistry:
                     "required": ["text"],
                 },
                 func=self._tool_slack_send_message,
-                risk_level=ActionRiskLevel.LOW,
+                risk_level=ActionRiskLevel.MEDIUM,
             )
         )
 
@@ -419,12 +422,12 @@ class MCPToolRegistry:
                     "properties": {
                         "timestamp": {"type": "string", "description": "The timestamp 'ts' of the message to edit"},
                         "text": {"type": "string", "description": "New message content"},
-                        "channel": {"type": "string", "description": "Channel ID/name (defaults to SLACK_DEFAULT_CHANNEL)"},
+                        "channel": {"type": "string", "description": "Channel ID (defaults to SLACK_DEFAULT_CHANNEL)"},
                     },
                     "required": ["timestamp", "text"],
                 },
                 func=self._tool_slack_edit_message,
-                risk_level=ActionRiskLevel.LOW,
+                risk_level=ActionRiskLevel.MEDIUM,
             )
         )
 
@@ -598,10 +601,19 @@ class MCPToolRegistry:
         lines = [f"{k}: {v}" for k, v in analysis.items()]
         return "\n".join(lines)
 
+    def _check_outbound_text(self, *labeled_texts: tuple[str, Optional[str]]) -> Optional[str]:
+        """Validate outbound text fragments with output_guardrails before external transmission."""
+        for label, text in labeled_texts:
+            if text:
+                res = output_guardrails.validate_outbound_text(label, text)
+                if not res.passed:
+                    return f"Security Guardrail Blocked Action: {res.error_message}"
+        return None
+
     def _tool_gitlab_workflow(
         self,
-        current_branch: str,
-        commit_message: str,
+        current_branch: str = "",
+        commit_message: str = "",
         target_branch: str = "main",
         create_mr: bool = True,
         mr_title: Optional[str] = None,
@@ -609,6 +621,18 @@ class MCPToolRegistry:
         files: Optional[List[str]] = None,
         project_id: Optional[str] = None,
     ) -> str:
+        if not (current_branch or "").strip():
+            return "Error: 'current_branch' argument is required."
+        if not (commit_message or "").strip():
+            return "Error: 'commit_message' argument is required."
+        blocked = self._check_outbound_text(
+            ("GitLab commit message", commit_message),
+            ("GitLab MR title", mr_title),
+            ("GitLab MR description", mr_description),
+        )
+        if blocked:
+            return blocked
+
         decision = hitl_manager.request_approval(
             action_name=f"gitlab_workflow('{current_branch}' -> '{target_branch}')",
             risk_level=ActionRiskLevel.HIGH,
@@ -631,8 +655,8 @@ class MCPToolRegistry:
 
     def _tool_github_workflow(
         self,
-        current_branch: str,
-        commit_message: str,
+        current_branch: str = "",
+        commit_message: str = "",
         target_branch: str = "main",
         create_pr: bool = True,
         pr_title: Optional[str] = None,
@@ -640,6 +664,18 @@ class MCPToolRegistry:
         files: Optional[List[str]] = None,
         repository: Optional[str] = None,
     ) -> str:
+        if not (current_branch or "").strip():
+            return "Error: 'current_branch' argument is required."
+        if not (commit_message or "").strip():
+            return "Error: 'commit_message' argument is required."
+        blocked = self._check_outbound_text(
+            ("GitHub commit message", commit_message),
+            ("GitHub PR title", pr_title),
+            ("GitHub PR description", pr_description),
+        )
+        if blocked:
+            return blocked
+
         decision = hitl_manager.request_approval(
             action_name=f"github_workflow('{current_branch}' -> '{target_branch}')",
             risk_level=ActionRiskLevel.HIGH,
@@ -662,12 +698,20 @@ class MCPToolRegistry:
 
     def _tool_jira_update_status(
         self,
-        issue_key: str,
+        issue_key: str = "",
         status_name: str = "",
         comment: Optional[str] = None,
         target_status: Optional[str] = None,
     ) -> str:
-        resolved_status = target_status or status_name
+        if not (issue_key or "").strip():
+            return "Error: 'issue_key' argument is required."
+        resolved_status = (target_status or status_name or "").strip()
+        if not resolved_status:
+            return "Error: 'status_name' (or 'target_status') argument is required."
+        blocked = self._check_outbound_text(("Jira comment", comment))
+        if blocked:
+            return blocked
+
         decision = hitl_manager.request_approval(
             action_name=f"jira_update_status('{issue_key}', '{resolved_status}')",
             risk_level=ActionRiskLevel.MEDIUM,
@@ -685,9 +729,26 @@ class MCPToolRegistry:
 
     def _tool_jira_add_comment(
         self,
-        issue_key: str,
-        comment: str,
+        issue_key: str = "",
+        comment: str = "",
     ) -> str:
+        if not (issue_key or "").strip():
+            return "Error: 'issue_key' argument is required."
+        if not (comment or "").strip():
+            return "Error: 'comment' argument is required."
+        blocked = self._check_outbound_text(("Jira comment", comment))
+        if blocked:
+            return blocked
+
+        decision = hitl_manager.request_approval(
+            action_name=f"jira_add_comment('{issue_key}')",
+            risk_level=ActionRiskLevel.MEDIUM,
+            details=f"Add comment to Jira issue '{issue_key}':\n{comment[:200]}",
+            payload={"issue_key": issue_key, "comment": comment},
+        )
+        if not decision.approved:
+            return f"Jira comment cancelled by user: {decision.user_feedback}"
+
         return jira_integration.add_comment(
             issue_key=issue_key,
             comment=comment,
@@ -695,19 +756,32 @@ class MCPToolRegistry:
 
     def _tool_jira_get_issue(
         self,
-        issue_key: str,
+        issue_key: str = "",
     ) -> str:
+        if not (issue_key or "").strip():
+            return "Error: 'issue_key' argument is required."
         return jira_integration.get_issue(
             issue_key=issue_key,
         )
 
     def _tool_gmail_send(
         self,
-        to_email: str,
-        subject: str,
-        body: str,
-        cc: Optional[List[str]] = None,
+        to_email: Union[str, List[str]] = "",
+        subject: str = "",
+        body: str = "",
+        cc: Optional[Union[str, List[str]]] = None,
+        is_html: bool = False,
     ) -> str:
+        if not to_email:
+            return "Error: 'to_email' argument is required."
+        if not (subject or "").strip():
+            return "Error: 'subject' argument is required."
+        if not (body or "").strip():
+            return "Error: 'body' argument is required."
+        blocked = self._check_outbound_text(("Email subject", subject), ("Email body", body))
+        if blocked:
+            return blocked
+
         decision = hitl_manager.request_approval(
             action_name=f"gmail_send('{to_email}', '{subject}')",
             risk_level=ActionRiskLevel.HIGH,
@@ -722,16 +796,29 @@ class MCPToolRegistry:
             subject=subject,
             body=body,
             cc=cc,
+            is_html=is_html,
         )
 
     def _tool_gmail_reply(
         self,
-        to_email: str,
-        subject: str,
-        body: str,
-        in_reply_to: str,
+        to_email: str = "",
+        subject: str = "",
+        body: str = "",
+        in_reply_to: Optional[str] = None,
         references: Optional[str] = None,
+        cc: Optional[Union[str, List[str]]] = None,
+        is_html: bool = False,
     ) -> str:
+        if not (to_email or "").strip():
+            return "Error: 'to_email' argument is required."
+        if not (subject or "").strip():
+            return "Error: 'subject' argument is required."
+        if not (body or "").strip():
+            return "Error: 'body' argument is required."
+        blocked = self._check_outbound_text(("Email reply subject", subject), ("Email reply body", body))
+        if blocked:
+            return blocked
+
         decision = hitl_manager.request_approval(
             action_name=f"gmail_reply('{to_email}', '{subject}')",
             risk_level=ActionRiskLevel.HIGH,
@@ -747,14 +834,31 @@ class MCPToolRegistry:
             body=body,
             in_reply_to=in_reply_to,
             references=references,
+            cc=cc,
+            is_html=is_html,
         )
 
     def _tool_slack_send_message(
         self,
-        text: str,
+        text: str = "",
         channel: Optional[str] = None,
         thread_ts: Optional[str] = None,
     ) -> str:
+        if not (text or "").strip():
+            return "Error: 'text' argument is required."
+        blocked = self._check_outbound_text(("Slack message", text))
+        if blocked:
+            return blocked
+
+        decision = hitl_manager.request_approval(
+            action_name=f"slack_send_message('{channel or settings.SLACK_DEFAULT_CHANNEL or 'default'}')",
+            risk_level=ActionRiskLevel.MEDIUM,
+            details=f"Post Slack message to '{channel or settings.SLACK_DEFAULT_CHANNEL}':\n{text[:200]}",
+            payload={"channel": channel, "thread_ts": thread_ts},
+        )
+        if not decision.approved:
+            return f"Slack message cancelled by user: {decision.user_feedback}"
+
         return slack_integration.send_message(
             text=text,
             channel=channel,
@@ -763,10 +867,27 @@ class MCPToolRegistry:
 
     def _tool_slack_edit_message(
         self,
-        timestamp: str,
-        text: str,
+        timestamp: str = "",
+        text: str = "",
         channel: Optional[str] = None,
     ) -> str:
+        if not (timestamp or "").strip():
+            return "Error: 'timestamp' argument is required."
+        if not (text or "").strip():
+            return "Error: 'text' argument is required."
+        blocked = self._check_outbound_text(("Slack message edit", text))
+        if blocked:
+            return blocked
+
+        decision = hitl_manager.request_approval(
+            action_name=f"slack_edit_message('{timestamp}')",
+            risk_level=ActionRiskLevel.MEDIUM,
+            details=f"Edit Slack message '{timestamp}' in '{channel or settings.SLACK_DEFAULT_CHANNEL}'",
+            payload={"timestamp": timestamp, "channel": channel},
+        )
+        if not decision.approved:
+            return f"Slack message edit cancelled by user: {decision.user_feedback}"
+
         return slack_integration.edit_message(
             timestamp=timestamp,
             text=text,
@@ -775,9 +896,12 @@ class MCPToolRegistry:
 
     def _tool_slack_delete_message(
         self,
-        timestamp: str,
+        timestamp: str = "",
         channel: Optional[str] = None,
     ) -> str:
+        if not (timestamp or "").strip():
+            return "Error: 'timestamp' argument is required."
+
         decision = hitl_manager.request_approval(
             action_name=f"slack_delete_message('{timestamp}')",
             risk_level=ActionRiskLevel.MEDIUM,

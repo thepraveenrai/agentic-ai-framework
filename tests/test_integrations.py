@@ -346,7 +346,8 @@ def test_mcp_server_lists_and_dispatches_enterprise_tools():
         assert tool_name in tool_names, f"Expected {tool_name} to be exposed via MCP tools/list"
 
     # 2. Verify tools/call dispatches correctly
-    with patch("agentic_framework.mcp.integrations.slack_tool.slack_integration.send_message") as mock_slack:
+    with patch("agentic_framework.mcp.tools.hitl_manager.request_approval", return_value=HITLDecision.APPROVE), \
+         patch("agentic_framework.mcp.integrations.slack_tool.slack_integration.send_message") as mock_slack:
         mock_slack.return_value = "Mocked Slack Message Success"
         call_req = {
             "id": 2,
@@ -377,3 +378,255 @@ def test_mcp_server_lists_and_dispatches_enterprise_tools():
             target_status="Done",
             comment=None,
         )
+
+
+# =========================================================================
+# 7. Edge Cases, Security Guardrails & Hardening Tests
+# =========================================================================
+
+def test_gitlab_nested_subgroup_detection():
+    gitlab = GitLabIntegration(base_url="https://gitlab.example.com", token="glpat-test")
+    with patch.object(gitlab, "_run_git") as mock_git:
+        mock_git.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="https://gitlab.example.com/company/platform/backend/service.git\n"
+        )
+        assert gitlab.detect_project_path() == "company/platform/backend/service"
+
+        mock_git.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="git@gitlab.example.com:company/platform/service.git\n"
+        )
+        assert gitlab.detect_project_path() == "company/platform/service"
+
+
+def test_github_workflow_guards_and_no_false_commit_on_unstaged_files():
+    github = GitHubIntegration(token="ghp_testtoken", default_repository="my-org/web-service")
+
+    # 1. Reject same source and target branch for PR
+    same_res = github.github_workflow(current_branch="main", target_branch="main", create_pr=True)
+    assert "Error:" in same_res
+
+    # 2. Existing branch uses checkout <branch> (not -B) and ignores unstaged files when files=[] staged nothing
+    calls = []
+
+    def fake_git(args, cwd=None):
+        calls.append(args)
+        if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="true\n")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="main\n")
+        if args[:2] == ["rev-parse", "--verify"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="abc123\n")
+        if args[:2] == ["status", "--porcelain"]:
+            # Unstaged modification (' M') and untracked ('??') only -> nothing staged
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout=" M other.py\n?? temp.txt\n")
+        if args[:2] == ["remote", "get-url"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="https://github.com/my-org/web-service.git\n")
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="")
+
+    with patch.object(github, "_run_git", side_effect=fake_git):
+        res = github.github_workflow(
+            current_branch="feature/existing",
+            target_branch="main",
+            commit_message="Update app.py",
+            create_pr=False,
+            files=["app.py"],
+        )
+
+    assert ["checkout", "feature/existing"] in calls
+    assert ["checkout", "-B", "feature/existing"] not in calls
+    assert not any(c[0] == "commit" for c in calls)
+    assert "No new staged changes to commit" in res
+
+
+def test_git_error_redacts_embedded_credentials_and_tokens():
+    github = GitHubIntegration(token="ghp_secret_value_12345", default_repository="my-org/web-service")
+
+    def fake_git(args, cwd=None):
+        if args[:2] == ["rev-parse", "--is-inside-work-tree"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="true\n")
+        if args[:2] == ["rev-parse", "--abbrev-ref"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="feature/x\n")
+        if args[:2] == ["status", "--porcelain"]:
+            return subprocess.CompletedProcess(args=args, returncode=0, stdout="")
+        if args[0] == "push":
+            return subprocess.CompletedProcess(
+                args=args,
+                returncode=1,
+                stdout="",
+                stderr="fatal: unable to access 'https://user:ghp_secret_value_12345@github.com/my-org/web-service.git/': 403",
+            )
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="")
+
+    with patch.object(github, "_run_git", side_effect=fake_git):
+        res = github.github_workflow(current_branch="feature/x", create_pr=False)
+
+    assert "ghp_secret_value_12345" not in res
+    assert "***" in res
+
+
+def test_jira_exact_transition_precedence_and_validation():
+    jira = JiraIntegration(
+        base_url="https://company.atlassian.net",
+        email="developer@company.com",
+        api_token="jira_secret_token",
+    )
+
+    assert "Invalid Jira issue key" in jira.get_issue("../evil")
+
+    with patch("httpx.Client") as mock_httpx:
+        mock_client = MagicMock()
+        resp_transitions = MagicMock()
+        resp_transitions.status_code = 200
+        resp_transitions.json.return_value = {
+            "transitions": [
+                {"id": "10", "name": "Not Done", "to": {"name": "Not Done"}},
+                {"id": "20", "name": "Done", "to": {"name": "Done"}},
+            ]
+        }
+        resp_post = MagicMock()
+        resp_post.status_code = 204
+        mock_client.get.return_value = resp_transitions
+        mock_client.post.return_value = resp_post
+        mock_client.__enter__.return_value = mock_client
+        mock_httpx.return_value = mock_client
+
+        res = jira.update_status("PAY-101", "Done")
+        assert "Done" in res
+        posted_payload = mock_client.post.call_args.kwargs["json"]
+        assert posted_payload == {"transition": {"id": "20"}}
+
+
+def test_gmail_ssl_port_465_and_validation():
+    gmail = GmailIntegration(
+        user="alerts@company.com",
+        app_password="abcdefghijklmnop",
+        smtp_host="smtp.gmail.com",
+        smtp_port=465,
+    )
+
+    assert "Invalid email address" in gmail.send_email("not-an-email", "Hi", "Body")
+
+    with patch("smtplib.SMTP_SSL") as mock_ssl:
+        mock_server = MagicMock()
+        mock_ssl.return_value.__enter__.return_value = mock_server
+
+        res = gmail.send_email(
+            to_email="devops@company.com",
+            subject="SSL Test",
+            body="<b>Hello</b>",
+            is_html=True,
+        )
+        assert "Successfully sent email" in res
+        assert mock_server.login.called
+        assert mock_server.sendmail.called
+        assert not mock_server.starttls.called
+
+
+def test_slack_resolves_channel_name_for_edit_and_handles_non_json():
+    slack = SlackIntegration(bot_token="xoxb-mock-token-12345", default_channel="#general")
+
+    with patch("httpx.Client") as mock_httpx:
+        mock_client = MagicMock()
+        resp_list = MagicMock()
+        resp_list.json.return_value = {
+            "ok": True,
+            "channels": [{"id": "C99999999", "name": "general"}],
+            "response_metadata": {},
+        }
+        resp_update = MagicMock()
+        resp_update.json.return_value = {"ok": True}
+        mock_client.get.return_value = resp_list
+        mock_client.post.return_value = resp_update
+        mock_client.__enter__.return_value = mock_client
+        mock_httpx.return_value = mock_client
+
+        res = slack.edit_message("1710000001.000100", "Updated text")
+        assert "C99999999" in res
+        posted_json = mock_client.post.call_args.kwargs["json"]
+        assert posted_json["channel"] == "C99999999"
+
+        # Non-JSON HTTP 429 error response
+        resp_429 = MagicMock()
+        resp_429.status_code = 429
+        resp_429.text = "Too Many Requests"
+        resp_429.json.side_effect = ValueError("No JSON")
+        mock_client.post.return_value = resp_429
+
+        err_res = slack.send_message("Hello", channel="C99999999")
+        assert "HTTP 429" in err_res
+
+
+def test_enterprise_tools_outbound_guardrail_mcp_errors_and_agent_access(monkeypatch):
+    from agentic_framework.agents.feature_dev_agent import feature_dev_agent
+    from agentic_framework.agents.bug_fix_agent import bug_fix_agent
+    from agentic_framework.agents.tech_review_agent import tech_review_agent
+
+    # 1. Built-in agents expose enterprise tools
+    feat_tools = {t["name"] for t in feature_dev_agent.get_tool_declarations()}
+    bug_tools = {t["name"] for t in bug_fix_agent.get_tool_declarations()}
+    rev_tools = {t["name"] for t in tech_review_agent.get_tool_declarations()}
+    assert "github_workflow" in feat_tools
+    assert "slack_send_message" in bug_tools
+    assert "jira_get_issue" in rev_tools
+
+    # 2. Outbound guardrail blocks leaking secrets before HITL or HTTP calls
+    blocked = tool_registry.get("slack_send_message").func(
+        text="Here is the token sk-1234567890abcdef1234567890"
+    )
+    assert "Security Guardrail Blocked" in blocked
+
+    # 3. MCPServer returns -32602 for unexpected arguments and isError=True on failure strings
+    server = MCPServer()
+    bad_params_resp = server.handle_request({
+        "id": 10,
+        "method": "tools/call",
+        "params": {"name": "jira_get_issue", "arguments": {"unknown_arg": "x"}},
+    })
+    assert bad_params_resp["error"]["code"] == -32602
+
+    with patch("agentic_framework.mcp.tools.hitl_manager.request_approval", return_value=HITLDecision.APPROVE), \
+         patch("agentic_framework.mcp.integrations.slack_tool.slack_integration.send_message", return_value="❌ Failed"):
+        err_resp = server.handle_request({
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "slack_send_message", "arguments": {"text": "hello"}},
+        })
+        assert err_resp["result"]["isError"] is True
+
+
+def test_singletons_read_dynamic_settings_and_base_agent_detects_emoji_errors(monkeypatch):
+    from agentic_framework.config import settings
+    from agentic_framework.mcp.integrations import jira_integration, gmail_integration, slack_integration
+    from agentic_framework.agents.base import BaseAgent
+    from agentic_framework.core.llm import LLMResponse, llm_client
+
+    monkeypatch.setattr(settings, "JIRA_URL", "https://dynamic.atlassian.net")
+    monkeypatch.setattr(settings, "JIRA_EMAIL", "dyn@example.com")
+    monkeypatch.setattr(settings, "JIRA_API_TOKEN", "dyn-token")
+    monkeypatch.setattr(settings, "GMAIL_USER", "dyn@gmail.com")
+    monkeypatch.setattr(settings, "SLACK_BOT_TOKEN", "xoxb-dynamic")
+
+    assert jira_integration.base_url == "https://dynamic.atlassian.net"
+    assert jira_integration.api_token == "dyn-token"
+    assert gmail_integration.user == "dyn@gmail.com"
+    assert slack_integration.bot_token == "xoxb-dynamic"
+
+    # BaseAgent marks tool responses starting with ❌ or ⚠️ as tool errors (lower confidence / HIGH risk)
+    calls = 0
+
+    def fake_chat(messages, tools=None, temperature=None, span_id=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return LLMResponse(
+                content="",
+                tool_calls=[{"id": "c1", "name": "jira_get_issue", "arguments": {"issue_key": "BAD"}}],
+            )
+        return LLMResponse(content="Could not fetch Jira issue.")
+
+    monkeypatch.setattr(llm_client, "chat", fake_chat)
+    agent = BaseAgent("TestAgent", "Tester", "System", allowed_tools=["jira_get_issue"])
+    out = agent.run("Fetch Jira issue BAD")
+    assert out["risk_level"] == "HIGH"
+    assert out["confidence_score"] == 0.50
+

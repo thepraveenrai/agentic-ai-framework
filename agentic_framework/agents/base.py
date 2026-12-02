@@ -116,7 +116,16 @@ class BaseAgent:
                         # Clean concise tool execution log
                         detail = None
                         if isinstance(t_args, dict):
-                            detail = t_args.get("file_path") or t_args.get("query") or t_args.get("command") or t_args.get("test_target")
+                            detail = (
+                                t_args.get("file_path")
+                                or t_args.get("query")
+                                or t_args.get("command")
+                                or t_args.get("test_target")
+                                or t_args.get("issue_key")
+                                or t_args.get("current_branch")
+                                or t_args.get("to_email")
+                                or t_args.get("channel")
+                            )
                         logger.tool_call(t_name, str(detail) if detail else None)
 
                         t_start = time.time()
@@ -136,6 +145,8 @@ class BaseAgent:
                                     "Failed to ",
                                     "Security Error:",
                                     "Security Guardrail Blocked",
+                                    "❌",
+                                    "⚠️",
                                 )):
                                     t_status = "error"
                                 else:
